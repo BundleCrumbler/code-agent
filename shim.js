@@ -10,7 +10,11 @@ async function localSample(input, { onText, signal, tools = [] } = {}) {
       let live = "";
       const reply = await ollama.chat({ messages, tools: defs }, chunk => { live += chunk; onText?.({ text: text + live }); });
       text += reply.content;
-      messages.push(reply);
+      messages.push({
+        role: reply.role,
+        content: reply.content,
+        ...(reply.tool_calls?.length ? { tool_calls: reply.tool_calls } : {})
+      });
       if (!reply.tool_calls.length) break;
       text += reply.content ? "\n\n" : "";
       for (const call of reply.tool_calls) {

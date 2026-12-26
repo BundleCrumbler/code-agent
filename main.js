@@ -15,7 +15,7 @@ ipcMain.handle("chat", async (event, { messages, tools }) => {
   controller = new AbortController();
   const res = await fetch(base + "/api/chat", {
     method: "POST", signal: controller.signal,
-    body: JSON.stringify({ model: MODEL, messages, tools, stream: true, options: { num_ctx: 16384 } })
+    body: JSON.stringify({ model: MODEL, messages, tools, stream: true, options: { num_ctx: 8192 } })
   });
   if (!res.ok) throw new Error(await res.text());
   const msg = { role: "assistant", content: "", thinking: "", tool_calls: [] };
