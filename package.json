@@ -20,7 +20,10 @@
       "signAndEditExecutable": false
     },
     "nsis": {
-      "artifactName": "CodeAgent-Setup-${version}.${ext}"
+      "artifactName": "CodeAgent-Setup-${version}.${ext}",
+      "createDesktopShortcut": "always",
+      "createStartMenuShortcut": true,
+      "shortcutName": "Code Agent"
     }
   },
   "devDependencies": {
