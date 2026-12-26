@@ -1,0 +1,33 @@
+{
+  "name": "code-agent",
+  "version": "1.0.0",
+  "description": "Local AI coding agent",
+  "author": "me",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder"
+  },
+  "build": {
+    "appId": "local.codeagent",
+    "productName": "Code Agent",
+    "publish": {
+      "provider": "github",
+      "releaseType": "release"
+    },
+    "win": {
+      "target": "nsis",
+      "signAndEditExecutable": false
+    },
+    "nsis": {
+      "artifactName": "CodeAgent-Setup-${version}.${ext}"
+    }
+  },
+  "devDependencies": {
+    "electron": "45.7.0",
+    "electron-builder": "26.18.0"
+  },
+  "dependencies": {
+    "electron-updater": "6.8.11"
+  }
+}
