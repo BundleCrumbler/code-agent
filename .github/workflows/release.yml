@@ -26,6 +26,15 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Generate icon if missing
+        shell: bash
+        run: |
+          if [ ! -f src-tauri/icons/icon.ico ]; then
+            mkdir -p src-tauri/icons
+            python -m pip install --quiet pillow
+            python -c "from PIL import Image, ImageDraw; img = Image.new('RGBA', (256,256), (38,38,36,255)); d = ImageDraw.Draw(img); d.rounded_rectangle([24,24,232,232], radius=48, fill=(192,138,112,255)); img.save('src-tauri/icons/icon.ico', sizes=[(16,16),(32,32),(48,48),(64,64),(128,128),(256,256)])"
+          fi
+
       - name: Create and push release tag
         shell: bash
         run: |
