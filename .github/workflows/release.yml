@@ -15,6 +15,15 @@ jobs:
           node-version: 22
       - run: npm ci
       - run: npm version 1.1.${{ github.run_number }} --no-git-tag-version
+      - name: Create tag and release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="v1.1.${{ github.run_number }}"
+          git tag "$TAG"
+          git push origin "$TAG"
+          gh release create "$TAG" --title "$TAG" --generate-notes
       - run: npx electron-builder --win --publish always "-c.publish.owner=${{ github.repository_owner }}" "-c.publish.repo=${{ github.event.repository.name }}"
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
