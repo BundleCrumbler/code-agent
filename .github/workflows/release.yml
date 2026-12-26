@@ -2,8 +2,7 @@ name: Release
 
 on:
   push:
-    branches:
-      - main
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -12,26 +11,29 @@ permissions:
 jobs:
   build-windows:
     runs-on: windows-latest
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
         with:
-          fetch-depth: 0
+          node-version: 22
+
+      - name: Install npm dependencies
+        run: npm install
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
       - name: Create and push release tag
-        shell: pwsh
+        shell: bash
         run: |
-          $tag = "v1.1.${{ github.run_number }}"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          if (-not (git tag -l $tag)) {
-            git tag $tag
-            git push origin $tag
-          }
+          TAG="v1.1.${{ github.run_number }}"
+          if ! git ls-remote --tags origin "refs/tags/$TAG" | grep -q "$TAG"; then
+            git tag "$TAG"
+            git push origin "$TAG"
+          fi
 
       - name: Build and publish Tauri Windows NSIS release
         uses: tauri-apps/tauri-action@v0
@@ -40,6 +42,7 @@ jobs:
         with:
           tagName: v1.1.${{ github.run_number }}
           releaseName: Code Agent v1.1.${{ github.run_number }}
-          releaseBody: "Automated Windows NSIS installer build for Code Agent."
+          releaseBody: See the assets to download and install Code Agent.
           releaseDraft: false
           prerelease: false
+          args: --bundles nsis
