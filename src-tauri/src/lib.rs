@@ -1,4 +1,5 @@
 mod engine;
+mod tools;
 
 use engine::{Engine, SetupInfo};
 use futures_util::StreamExt;
@@ -251,7 +252,19 @@ pub fn run() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(AppState::new())
-        .invoke_handler(tauri::generate_handler![setup, chat, stop])
+        .invoke_handler(tauri::generate_handler![
+            setup,
+            chat,
+            stop,
+            tools::check_toolchains,
+            tools::run_command,
+            tools::run_file,
+            tools::fs_list,
+            tools::fs_read,
+            tools::fs_write,
+            tools::fs_delete,
+            tools::fs_search,
+        ])
         .build(tauri::generate_context!())
         .expect("error while building Code Agent Tauri application");
 

@@ -1,24 +1,27 @@
-# Code Agent (Tauri v2)
+# Code Agent (Tauri v2 · Multi-Language)
 
-Local AI coding agent desktop app powered by Tauri v2 and Ollama (`qwen3.5:9b` by default).
+Local AI coding agent desktop app powered by Tauri v2 and Ollama (`qwen3.5:9b` by default). Supports both in-browser HTML/CSS/JS live preview and native on-disk compiling/running for **Python, Java, Rust, C, C++, C#, Go, Node.js, PowerShell, and Shell**.
 
-## Project layout
+## Built-in AI tools
 
-- `src/index.html` — Dark-themed coding agent UI, live preview, editor, mini terminal, and 6 browser-sandbox tools.
-- `src/shim.js` — Tauri v2 IPC bridge (`window.__TAURI__.core.invoke` / `window.__TAURI__.event.listen`), retryable setup banner, auto-thinking toggle (`shouldThink`), rolling file tree + conversation summary memory, and 15-step tool loop.
-- `src-tauri/` — Rust backend (`engine.rs`, `lib.rs`, `main.rs`, `Cargo.toml`, `build.rs`, `tauri.conf.json`, `capabilities/default.json`).
-- `.github/workflows/release.yml` — Windows NSIS release workflow that creates and pushes `v1.1.<run_number>` before publishing with `tauri-apps/tauri-action@v0`.
+- **Browser sandbox (web apps)**: `list_files`, `read_file`, `write_file`, `edit_file`, `run_js`, `check_preview`
+- **Native workspace (multi-language)**: `check_toolchains`, `run_file`, `run_command`, `workspace_list`, `workspace_read`, `workspace_write`, `workspace_delete`, `workspace_search`
 
-## Pushing and triggering the first release
+## Optional local compilers/runtimes
 
-1. Extract this archive into the root of `BundleCrumbler/code-agent` (replacing the old Electron files).
-2. In GitHub: **Settings → Actions → General → Workflow permissions**, enable **Read and write permissions**.
-3. Commit and push to `main` (or trigger **Actions → Release → Run workflow**).
-4. Download `Code Agent_1.1.0_x64-setup.exe` from the **Releases** tab.
+Install any toolchains you want the agent to compile and run (it calls `check_toolchains` to see what is on `PATH`):
 
-## Local development
+- Python (`python` / `python3`)
+- Node.js (`node`)
+- Rust (`rustc`, `cargo`)
+- C / C++ (`gcc`, `g++` via MSYS2/MinGW or LLVM)
+- Java (`javac`, `java` via Eclipse Temurin / OpenJDK)
+- C# (`dotnet` .NET SDK)
+- Go (`go`)
 
-```bash
-npm install
-npm run tauri dev
-```
+## Pushing and releasing
+
+1. Extract this zip into the root of `BundleCrumbler/code-agent` (replacing old files).
+2. Confirm **Settings → Actions → General → Workflow permissions** is set to **Read and write permissions**.
+3. Push to `main` (or run **Actions → Release → Run workflow**).
+4. Download `Code Agent_1.1.0_x64-setup.exe` from **Releases**.

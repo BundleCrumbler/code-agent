@@ -106,31 +106,147 @@
 
     if (!text) return false;
 
-    // Follow-up tool steps enable thinking when inspecting errors, diffs, or failures
     if (isFollowUpStep) {
-      return /\b(error|exception|failed|undefined|null|syntax|traceback|stack|mismatch|conflict|fix|broken|assert)\b/i.test(
+      return /\b(error|exception|failed|undefined|null|syntax|traceback|stack|mismatch|conflict|fix|broken|assert|linker|undefined reference|cannot find|compilation)\b/i.test(
         text
       );
     }
 
-    // Clearly casual / short non-code prompts -> fast non-thinking mode
     const casualGreeting =
       /^(hi|hey|hello|yo|sup|thanks|thank you|ok|okay|cool|nice|got it|bye|good morning|good night)[!.\s]*$/i;
     if (casualGreeting.test(text)) return false;
 
     const codeIntent =
-      /\b(build|create|code|write|implement|refactor|debug|fix|patch|error|bug|crash|test|compile|typescript|javascript|python|rust|html|css|sql|json|yaml|api|endpoint|function|class|component|module|script|diff|merge|deploy|regex|algorithm|optimize|architecture|multi-?file|rename|scaffold|migrate)\b/i;
+      /\b(build|create|code|write|implement|refactor|debug|fix|patch|error|bug|crash|test|compile|typescript|javascript|python|rust|java|c\+\+|cpp|c#|csharp|dotnet|gcc|g\+\+|javac|cargo|golang|go|html|css|sql|json|yaml|api|endpoint|function|class|component|module|script|diff|merge|deploy|regex|algorithm|optimize|architecture|multi-?file|rename|scaffold|migrate|toolchain|compiler|workspace|run_file|run_command)\b/i;
 
     const hasCodeBlockOrPath = /```|`[^`]+`|\.[a-z0-9]{1,5}\b|\//i.test(text);
 
     if (codeIntent.test(lower) || hasCodeBlockOrPath) return true;
-
-    // Short general explanations or simple questions without coding signals -> think: false
     if (text.length < 140 && toolCount === 0) return false;
-
-    // Longer prompts with tools available usually represent real engineering tasks
     return text.length >= 220 || (toolCount > 0 && text.length >= 120);
   }
+
+  // --- Native multi-language workspace tools (wired to src-tauri/src/tools.rs) ---
+  function buildNativeTools() {
+    if (!window.__TAURI__?.core?.invoke) return [];
+    const str = { type: "string" };
+    const num = { type: "number" };
+
+    return [
+      {
+        name: "check_toolchains",
+        description:
+          "Check which compilers and runtimes are installed on PATH (python, python3, node, rustc, cargo, gcc, g++, javac, java, dotnet, go, git) and return their versions.",
+        inputSchema: { type: "object", properties: {}, required: [] },
+        execute: async () => invoke("check_toolchains"),
+      },
+      {
+        name: "run_command",
+        description:
+          "Run a shell command inside the safe local project workspace directory with a timeout (default 30s). Returns exit_code, timed_out, and combined output.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            command: str,
+            timeout_secs: num,
+          },
+          required: ["command"],
+        },
+        execute: async (input) =>
+          invoke("run_command", {
+            command: input.command,
+            timeoutSecs: input.timeout_secs ?? null,
+          }),
+      },
+      {
+        name: "run_file",
+        description:
+          "Detect language by extension (.py, .js, .mjs, .rs, .c, .cpp, .cc, .java, .cs, .go, .ps1, .sh), optionally write content first, compile if needed, run with a timeout inside the workspace, and return stdout/stderr/compiler errors.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            path: str,
+            content: str,
+            timeout_secs: num,
+          },
+          required: ["path"],
+        },
+        execute: async (input) =>
+          invoke("run_file", {
+            path: input.path,
+            content: input.content ?? null,
+            timeoutSecs: input.timeout_secs ?? null,
+          }),
+      },
+      {
+        name: "workspace_list",
+        description:
+          "List files on disk inside the local multi-language project workspace directory.",
+        inputSchema: {
+          type: "object",
+          properties: { subdir: str },
+          required: [],
+        },
+        execute: async (input) =>
+          invoke("fs_list", { subdir: input?.subdir ?? null }),
+      },
+      {
+        name: "workspace_read",
+        description: "Read a UTF-8 file from the local disk workspace.",
+        inputSchema: {
+          type: "object",
+          properties: { path: str },
+          required: ["path"],
+        },
+        execute: async (input) => invoke("fs_read", { path: input.path }),
+      },
+      {
+        name: "workspace_write",
+        description:
+          "Create or overwrite a file on disk inside the local multi-language workspace (creates parent directories automatically).",
+        inputSchema: {
+          type: "object",
+          properties: { path: str, content: str },
+          required: ["path", "content"],
+        },
+        execute: async (input) =>
+          invoke("fs_write", { path: input.path, content: input.content }),
+      },
+      {
+        name: "workspace_delete",
+        description:
+          "Delete a file or subdirectory inside the local disk workspace.",
+        inputSchema: {
+          type: "object",
+          properties: { path: str },
+          required: ["path"],
+        },
+        execute: async (input) => invoke("fs_delete", { path: input.path }),
+      },
+      {
+        name: "workspace_search",
+        description:
+          "Case-insensitive substring search across text files in the local disk workspace.",
+        inputSchema: {
+          type: "object",
+          properties: { query: str, max_results: num },
+          required: ["query"],
+        },
+        execute: async (input) =>
+          invoke("fs_search", {
+            query: input.query,
+            maxResults: input.max_results ?? null,
+          }),
+      },
+    ];
+  }
+
+  const MULTILANG_SYSTEM_NOTE = [
+    "Multi-language native workspace tools are available in addition to the browser-preview tools:",
+    "- Use `list_files`, `read_file`, `write_file`, `edit_file`, `run_js`, and `check_preview` for browser HTML/CSS/JS web apps.",
+    "- Use `workspace_list`, `workspace_read`, `workspace_write`, `workspace_delete`, `workspace_search`, `run_file`, and `run_command` to write, compile, and run Python, Java, Rust, C, C++, C#, Go, JS (Node), PowerShell, or shell projects on disk.",
+    "- Call `check_toolchains` first if you are unsure which compilers or runtimes are installed locally.",
+  ].join("\n");
 
   // --- Feature 2: Broader rolling project memory (file tree + rolling summary) ---
   function getConversationKey() {
@@ -164,9 +280,8 @@
     }
   }
 
-  function buildFileTreeSummary(toolMap) {
+  function buildFileTreeSummary() {
     try {
-      // Preferred path: direct read-only hook exposed by src/index.html
       if (typeof window.__CODE_AGENT_FILES__ === "function") {
         const fileObj = window.__CODE_AGENT_FILES__() || {};
         const entries = Object.entries(fileObj);
@@ -180,12 +295,7 @@
         if (entries.length > 60) {
           lines.push(`- ... (${entries.length - 60} more files)`);
         }
-        return `Project file tree:\n${lines.join("\n")}`;
-      }
-
-      // Fallback: if toolMap provides list_files (sync/async)
-      if (toolMap && typeof toolMap.list_files?.execute === "function") {
-        return "";
+        return `In-browser preview files:\n${lines.join("\n")}`;
       }
       return "";
     } catch {
@@ -222,7 +332,7 @@
       : merged;
   }
 
-  function applyRollingMemory(messages, fileTreeText, convoKey) {
+  function applyRollingMemory(messages, fileTreeText, convoKey, hasNativeTools) {
     const systemMsgs = [];
     const nonSystem = [];
 
@@ -251,6 +361,7 @@
       .join("\n\n");
 
     const extras = [];
+    if (hasNativeTools) extras.push(MULTILANG_SYSTEM_NOTE);
     if (fileTreeText) extras.push(fileTreeText);
     if (summary) extras.push(`Rolling conversation summary:\n${summary}`);
 
@@ -273,7 +384,6 @@
         clean.tool_calls = m.tool_calls;
       }
       if (m.name) clean.name = m.name;
-      // Intentionally never forward `thinking` back to Ollama
       return clean;
     });
   }
@@ -281,7 +391,6 @@
   function toOllamaTools(tools) {
     if (!Array.isArray(tools) || tools.length === 0) return null;
     return tools.map((t) => {
-      // Already in Ollama schema
       if (t?.type === "function" && t?.function) return t;
       return {
         type: "function",
@@ -308,7 +417,21 @@
 
     const { signal = null, tools = [], onText = null, options = {} } = opts;
 
-    const toolArray = Array.isArray(tools) ? tools : [];
+    // Combine host browser-sandbox tools + native multi-language tools (when not in Plan Only mode)
+    const toolArray = Array.isArray(tools) ? [...tools] : [];
+    const hasTools = toolArray.length > 0;
+    let hasNativeTools = false;
+    if (hasTools && window.__TAURI__?.core?.invoke) {
+      const existingNames = new Set(toolArray.map((t) => t?.name));
+      for (const nt of buildNativeTools()) {
+        if (!existingNames.has(nt.name)) {
+          toolArray.push(nt);
+          existingNames.add(nt.name);
+        }
+      }
+      hasNativeTools = true;
+    }
+
     const toolMap = Object.create(null);
     for (const t of toolArray) {
       if (t?.name) toolMap[t.name] = t;
@@ -316,7 +439,7 @@
     const ollamaTools = toOllamaTools(toolArray);
 
     const convoKey = getConversationKey();
-    const fileTreeText = buildFileTreeSummary(toolMap);
+    const fileTreeText = buildFileTreeSummary();
     let messages = normalizeMessages(inputMessages);
 
     let accumulatedText = "";
@@ -361,9 +484,13 @@
           typeof latestMsg?.content === "string" ? latestMsg.content : "";
 
         const think = shouldThink(promptText, toolArray.length, isFollowUp);
-        const windowedMessages = applyRollingMemory(messages, fileTreeText, convoKey);
+        const windowedMessages = applyRollingMemory(
+          messages,
+          fileTreeText,
+          convoKey,
+          hasNativeTools
+        );
 
-        // Separate step separator if streaming resumed after tool execution
         if (step > 0 && accumulatedText && !accumulatedText.endsWith("\n")) {
           accumulatedText += "\n\n";
         }
@@ -458,8 +585,6 @@
     }
   }
 
-  // Expose compatibility shim matching index.html:
-  // sample = await window.claude.use("sample");
   window.claude = window.claude || {};
   window.claude.use = async () => localSample;
   window.codeAgent = {
@@ -469,7 +594,6 @@
     localSample,
   };
 
-  // Start background setup check shortly after DOM loads
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", () => {
       ensureBanner();

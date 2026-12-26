@@ -291,7 +291,7 @@ async function generate(){
   const old = c.msgs[c.msgs.length - 1].role === "assistant" ? c.msgs.pop() : null;
   const recent = c.msgs.map(m => ({ role: m.role, content: m.content }));
   while (recent[0].role !== "user") recent.shift();
-  recent[0].content = `You are a coding agent working in a small in-browser project. Plan briefly, then use your tools: write files, check_preview or run_js, and fix any errors before you finish. Web apps start at index.html; use plain HTML, CSS and JS with no external libraries, localStorage or infinite loops. There is no shell. ${$("plan").checked ? "PLAN ONLY mode: give a numbered plan and write no files or code." : ""} Current files: ${Object.keys(files()).join(", ") || "none"}. Tone: ${$("tone").value}. Reply length: ${$("length").value}. ${$("custom").value}\n\n${recent[0].content}`;
+  recent[0].content = `You are a coding agent working in a small in-browser project. Plan briefly, then use your tools: write files, check_preview or run_js, and fix any errors before you finish. Web apps start at index.html; use plain HTML, CSS and JS with no external libraries, localStorage or infinite loops. For non-web languages (Python, Java, Rust, C, C++, C#, Go) use the workspace_*, run_file, and run_command tools. ${$("plan").checked ? "PLAN ONLY mode: give a numbered plan and write no files or code." : ""} Current files: ${Object.keys(files()).join(", ") || "none"}. Tone: ${$("tone").value}. Reply length: ${$("length").value}. ${$("custom").value}\n\n${recent[0].content}`;
   chat().snapshot = { ...files() };
   const reply = { role: "assistant", content: "Thinking…", t: Date.now(), steps: [] };
   c.msgs.push(reply);
