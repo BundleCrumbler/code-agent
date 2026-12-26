@@ -1,0 +1,482 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Code Agent</title>
+<meta name="claude:search" content="A dark-themed AI coding agent. Describe an app and it writes files, runs JavaScript, checks a live preview and fixes errors in steps, with saved chats, a code editor and a simple terminal.">
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500&family=Newsreader:opsz,wght@6..72,400&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#262624;--side:#1f1e1d;--panel:#30302e;--ink:#e8e6df;--muted:#a19e95;--line:#42413d;--accent:#c08a70;--size:16px;color-scheme:dark;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);background:var(--bg)}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{display:flex;background:var(--bg);color:var(--ink);font:15px/1.6 Figtree,system-ui,sans-serif;overflow:hidden}
+button,input,textarea,select{font:inherit;color:inherit;background:var(--panel);border:1px solid var(--line);border-radius:9px;padding:6px 10px}
+button{cursor:pointer}button:hover{border-color:var(--accent)}button:disabled{opacity:.4;cursor:default}
+:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+aside{width:250px;flex:none;background:var(--side);border-right:1px solid var(--line);display:flex;flex-direction:column;gap:8px;padding:12px;overflow-y:auto}
+#list{flex:1;min-height:80px;overflow-y:auto}
+#list button{display:block;width:100%;text-align:left;border:0;background:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#list button.on{background:var(--panel)}
+aside label{display:flex;justify-content:space-between;align-items:center;gap:8px;color:var(--muted)}
+main{flex:1;min-width:0;display:flex;flex-direction:column}
+header{display:flex;gap:6px;align-items:center;padding:10px 14px}
+#title{flex:1;min-width:0;background:none;border-color:transparent}
+#menu{display:none}
+#log{flex:1;overflow-y:auto;padding:8px 16px;font-size:var(--size)}
+.col{max-width:720px;width:100%;margin:0 auto}
+.msg{margin:0 0 18px;white-space:pre-wrap;overflow-wrap:anywhere}
+.user .body{background:var(--side);border-radius:14px;padding:10px 14px;width:fit-content;max-width:90%;margin-left:auto}
+.meta{display:flex;flex-wrap:wrap;gap:4px;align-items:center;color:var(--muted);font-size:12px;margin-top:4px}
+.user .meta{justify-content:flex-end}
+.meta button,pre button{font-size:12px;padding:1px 7px;background:none;border-color:transparent;color:var(--muted)}
+pre{background:var(--side);border:1px solid var(--line);border-radius:10px;padding:10px;overflow-x:auto;white-space:pre;font-size:13px}
+pre button{float:right}
+code{font-family:ui-monospace,monospace;background:var(--side);border-radius:4px}
+h2{font:400 2rem/1.2 Newsreader,Georgia,serif;text-align:center;margin:14vh 0 20px}
+.chips{display:flex;flex-wrap:wrap;gap:8px;justify-content:center}
+.note{color:var(--muted);text-align:center}
+form{padding:8px 16px 12px}
+.box{display:flex;gap:8px;align-items:flex-end;background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:8px}
+#input{flex:1;border:0;resize:none;max-height:180px;outline:0}
+#send{background:var(--accent);border-color:var(--accent);color:#1f1e1d;font-weight:500}
+@media(max-width:700px){#menu{display:block}aside{position:fixed;z-index:5;top:env(safe-area-inset-top,0px);bottom:env(safe-area-inset-bottom,0px);left:0;display:none}aside.open{display:flex}}
+header{flex-wrap:wrap}
+#work{width:42%;min-width:0;display:flex;flex-direction:column;border-left:1px solid var(--line);background:var(--side);padding:10px;gap:8px}
+.bar{display:flex;gap:6px}.bar select{flex:1;min-width:0}
+#frame{flex:1;width:100%;border:0;border-radius:9px;background:#fff}
+#code,#out{flex:1;width:100%;margin:0;overflow:auto;font:13px/1.5 ui-monospace,monospace;resize:none}
+#cmd{font-family:ui-monospace,monospace}
+.pane{flex:1;min-height:0;display:none;flex-direction:column;gap:6px}.pane.on{display:flex}
+.tab.on{border-color:var(--accent)}
+details{color:var(--muted);font-size:13px;margin-bottom:6px}
+#close,#show{display:none}
+@media(max-width:1000px){#show,#close{display:block}#work{position:fixed;inset:env(safe-area-inset-top,0px) 0 env(safe-area-inset-bottom,0px);width:auto;z-index:6;display:none}#work.open{display:flex}}
+.bar{flex-wrap:wrap;align-items:center}#frame{align-self:center}
+body.wide aside,body.wide main{display:none}body.wide #work{width:100%}
+small{color:var(--muted)}
+.menu{position:relative;margin:0;font-size:inherit;color:var(--ink)}
+.menu>summary{list-style:none;cursor:pointer;background:var(--panel);border:1px solid var(--line);border-radius:9px;padding:5px 11px}
+.menu>summary::-webkit-details-marker{display:none}
+.menu>div{position:absolute;right:0;z-index:9;display:flex;flex-direction:column;gap:3px;min-width:180px;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:6px;box-shadow:0 8px 24px #0006}
+.menu>div>button{text-align:left;border-color:transparent}
+.meta .menu>summary{background:none;border:0;padding:0 7px}
+.meta .menu>div{left:0;right:auto}.user .meta .menu>div{left:auto;right:0}
+aside details:not(.menu)>label{margin:8px 0}aside textarea{width:100%}
+body.nofiles #work,body.nofiles #show{display:none}
+</style>
+</head>
+<body>
+<aside id="side">
+  <button id="new">+ New chat</button>
+  <input id="search" placeholder="Search chats" aria-label="Search chats">
+  <div id="list"></div>
+  <details><summary>Settings</summary><label>Tone <select id="tone"><option>Friendly</option><option>Professional</option><option>Blunt</option><option>Playful</option></select></label>
+  <label>Length <select id="length"><option>Short</option><option selected>Medium</option><option>Detailed</option></select></label>
+  <label>Text size <select id="size"><option value="14px">Small</option><option value="16px" selected>Normal</option><option value="19px">Large</option></select></label>
+  <label>Accent <input type="color" id="accent" value="#c08a70"></label>
+  <label>Plan only <input type="checkbox" id="plan"></label>
+  <textarea id="custom" rows="3" placeholder="Custom instructions" aria-label="Custom instructions"></textarea></details>
+</aside>
+<main>
+  <header>
+    <button id="menu" aria-label="Show chats">☰</button>
+    <input id="title" aria-label="Chat name">
+    <details class="menu"><summary>⋯</summary><div><button id="pin">Pin</button><button id="export">Copy chat</button><button id="dup">Duplicate</button><button id="del">Delete</button><button id="openwork">Open workspace</button></div></details><button id="show">Workspace</button>
+  </header>
+  <div id="log"></div>
+  <form id="form" class="col"><div class="box">
+    <textarea id="input" rows="1" placeholder="Describe what to build" aria-label="Message"></textarea>
+    <button id="send">Send</button>
+  </div></form>
+</main>
+<section id="work">
+  <div class="bar"><button class="tab on" data-p="view">Preview</button><button class="tab" data-p="edit">Code</button><button class="tab" data-p="term">Terminal</button><button id="expand">Expand</button><button id="close">Close</button></div>
+  <div id="view" class="pane on"><div class="bar"><button id="reload">Reload</button><select id="device" aria-label="Screen size"><option value="100%">Desktop</option><option value="768px">Tablet</option><option value="375px">Phone</option></select><details class="menu"><summary>⋯</summary><div><label><input type="checkbox" id="auto" checked> Auto-refresh</label><button id="fix">Fix errors</button></div></details></div><iframe id="frame" sandbox="allow-scripts" title="Preview"></iframe></div>
+  <div id="edit" class="pane"><div class="bar"><select id="files" aria-label="File"></select><details class="menu"><summary>File ▾</summary><div><input id="fname" placeholder="file name" aria-label="File name"><button id="fnew">New</button><button id="fren">Rename</button><button id="fdup">Clone</button><button id="fdel">Delete</button><button id="import">Import</button><button id="copyfile">Copy</button><button id="json">Format JSON</button><button id="starter">Starter page</button><button id="undo">Undo agent edits</button></div></details><details class="menu"><summary>AI ▾</summary><div><button data-ask="Explain">Explain</button><button data-ask="Review for bugs">Review</button><button data-ask="Add helpful comments to">Comment</button><button data-ask="Refactor">Refactor</button><button data-ask="Write and run tests for">Test</button></div></details><input type="file" id="pick" multiple hidden></div>
+  <div class="bar"><input id="find" placeholder="Find, then Enter" aria-label="Find in file"><small id="info"></small></div><textarea id="code" spellcheck="false" aria-label="File contents"></textarea></div>
+  <div id="term" class="pane"><pre id="out">Type help for commands.
+</pre><button id="clear">Clear terminal</button><input id="cmd" placeholder="run app.js" aria-label="Command"></div>
+</section>
+<script src="shim.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const KEY = "chatbot-v2";
+let data = { chats: [], current: null, prefs: {} };
+let controller = null, sample = null;
+
+try {
+  data = JSON.parse(localStorage.getItem(KEY)) || data;
+  if (!data.chats.length) {
+    const old = JSON.parse(localStorage.getItem("chat-history"));
+    if (old && old.length) data.chats.push({ id: 1, title: "Earlier chat", msgs: old });
+  }
+} catch (e) {}
+const save = () => { try { localStorage.setItem(KEY, JSON.stringify(data)); } catch (e) {} };
+const chat = () => data.chats.find(c => c.id === data.current);
+
+function make(tag, props, parent){
+  const el = Object.assign(document.createElement(tag), props);
+  if (parent) parent.append(el);
+  return el;
+}
+function button(label, fn, parent){ return make("button", { type: "button", textContent: label, onclick: fn }, parent); }
+async function copy(text, btn){
+  const label = btn.textContent;
+  try { await navigator.clipboard.writeText(text); btn.textContent = "Copied"; }
+  catch (e) { btn.textContent = "Copy blocked"; }
+  setTimeout(() => btn.textContent = label, 1500);
+}
+function format(el, text){
+  el.textContent = "";
+  text.split("```").forEach((part, i) => {
+    if (i % 2) {
+      const code = part.replace(/^[\w+-]*\n/, "");
+      const pre = make("pre", {}, el);
+      button("Copy code", e => copy(code, e.target), pre);
+      make("code", { textContent: code }, pre);
+    } else part.split(/(`[^`\n]+`|\*\*[^*\n]+\*\*)/).forEach(s => {
+      if (/^`.+`$/.test(s)) make("code", { textContent: s.slice(1, -1) }, el);
+      else if (/^\*\*.+\*\*$/.test(s)) make("strong", { textContent: s.slice(2, -2) }, el);
+      else el.append(s);
+    });
+  });
+}
+
+const files = () => chat().files ||= {};
+window.__CODE_AGENT_FILES__ = () => files();
+const clean = p => String(p).replace(/^\.?\//, "");
+const read = p => { p = clean(p); if (!Object.hasOwn(files(), p)) throw new Error("No file named " + p); return files()[p]; };
+const term = t => { $("out").append(t + "\n"); $("out").scrollTop = $("out").scrollHeight; };
+const logs = new Map();
+const HOOK = `<script>const say=(...a)=>parent.postMessage({log:a.map(x=>typeof x==="string"?x:JSON.stringify(x)??String(x)).join(" ")},"*");console.log=console.info=console.warn=say;console.error=(...a)=>say("Error:",...a);onerror=(m,s,l)=>say("Error: "+m+" (line "+l+")");onunhandledrejection=e=>say("Error: "+e.reason);<\/script>`;
+window.onmessage = e => {
+  for (const [f, list] of logs) if (e.source === f.contentWindow && typeof e.data?.log === "string" && list.length < 100) { list.push(e.data.log); term(e.data.log); }
+};
+function load(frame, html){
+  const list = []; logs.set(frame, list);
+  frame.srcdoc = html.replace(/^\s*(<!doctype[^>]*>)?/i, m => m + HOOK);
+  return new Promise(done => setTimeout(() => done(list.join("\n").slice(0, 4000) || "(no output, no errors)"), 1200));
+}
+async function runJS(code){
+  const f = make("iframe", { hidden: true }, document.body);
+  f.setAttribute("sandbox", "allow-scripts");
+  const out = await load(f, `<script>(async()=>{\n${code.replace(/<\/script/gi, "<\\/script")}\n})()<\/script>`);
+  logs.delete(f); f.remove();
+  return out;
+}
+function preview(){
+  const f = files();
+  const get = p => Object.hasOwn(f, clean(p)) ? f[clean(p)] : null;
+  const html = (get("index.html") ?? "<p style='font-family:sans-serif'>No index.html yet.</p>")
+    .replace(/<link[^>]*href=["']([^"']+)["'][^>]*>/g, (m, p) => get(p) == null ? m : `<style>${get(p)}</style>`)
+    .replace(/<script[^>]*src=["']([^"']+)["'][^>]*><\/script>/g, (m, p) => get(p) == null ? m : `<script>${get(p)}<\/script>`);
+  return load($("frame"), html);
+}
+function showFiles(pick){
+  const names = Object.keys(files()), sel = $("files"), cur = pick || sel.value;
+  document.body.classList.toggle("nofiles", !names.length);
+  if (!names.length) { document.body.classList.remove("wide"); $("work").classList.remove("open"); }
+  sel.textContent = "";
+  names.forEach(n => make("option", { textContent: n }, sel));
+  if (names.includes(cur)) sel.value = cur;
+  $("code").value = files()[sel.value] || "";
+  $("code").disabled = !names.length;
+  $("fname").value = sel.value;
+  count();
+}
+function count(){ const v = $("code").value; $("info").textContent = `${v ? v.split("\n").length : 0} lines, ${v.length} characters`; }
+function write(path, content){ path = clean(path); files()[path] = content; save(); showFiles(path); return "Saved " + path; }
+
+const str = { type: "string" };
+function tools(reply){
+  const tool = (name, description, keys, fn) => ({ name, description,
+    inputSchema: { type: "object", properties: Object.fromEntries(keys.map(k => [k, str])), required: keys },
+    execute: async input => {
+      if (controller.signal.aborted) throw new Error("Stopped by user");
+      reply.steps.push(`${name} ${input.path || ""}`);
+      showSteps(reply);
+      return fn(input);
+    } });
+  return [
+    tool("list_files", "List project files", [], () => Object.keys(files()).join("\n") || "(empty)"),
+    tool("read_file", "Read a file", ["path"], i => read(i.path)),
+    tool("write_file", "Create or overwrite a file", ["path", "content"], i => write(i.path, i.content)),
+    tool("edit_file", "Replace exact text that occurs in a file", ["path", "old_text", "new_text"], i => {
+      const t = read(i.path);
+      if (!t.includes(i.old_text)) throw new Error("old_text not found");
+      return write(i.path, t.replace(i.old_text, () => i.new_text));
+    }),
+    tool("run_js", "Run JavaScript in a browser sandbox and return console output. No Node, file access or network.", ["code"], i => runJS(i.code)),
+    tool("check_preview", "Load index.html in the preview and return console output and errors", [], () => preview())
+  ];
+}
+function showSteps(reply){
+  const d = $("log").querySelector(".msg:last-child details");
+  if (!d) return;
+  d.hidden = false;
+  d.firstChild.textContent = `Working, step ${reply.steps.length}`;
+  make("div", { textContent: reply.steps.at(-1) }, d);
+}
+
+function newChat(){
+  if (controller) return;
+  let c = data.chats.find(c => !c.msgs.length);
+  if (!c) { c = { id: Date.now(), title: "New chat", msgs: [] }; data.chats.unshift(c); }
+  open(c.id);
+}
+function open(id){
+  if (controller) return;
+  data.current = id;
+  window.__ACTIVE_CHAT_ID__ = id;
+  $("side").classList.remove("open");
+  $("input").value = chat().draft || "";
+  save(); render(); grow(); showFiles(); preview();
+}
+function renderList(){
+  const q = $("search").value.toLowerCase();
+  $("list").textContent = "";
+  [...data.chats].sort((a, b) => !!b.pinned - !!a.pinned)
+    .filter(c => (c.title + c.msgs.map(m => m.content).join(" ")).toLowerCase().includes(q))
+    .forEach(c => button((c.pinned ? "★ " : "") + c.title, () => open(c.id), $("list")).className = c.id === data.current ? "on" : "");
+}
+function render(){
+  const c = chat(), log = $("log");
+  renderList();
+  $("title").value = c.title;
+  $("pin").textContent = c.pinned ? "Unpin" : "Pin";
+  $("del").textContent = "Delete";
+  log.textContent = "";
+  const col = make("div", { className: "col" }, log);
+  if (!c.msgs.length) {
+    make("h2", { textContent: "What should we build?" }, col);
+    const chips = make("div", { className: "chips" }, col);
+    ["Build a to-do app", "Make a snake game", "Design a landing page", "Write and test a prime finder"].forEach(p =>
+      button(p, () => { $("input").value = p + ": "; $("input").focus(); grow(); }, chips));
+  }
+  const lastUser = c.msgs.map(m => m.role).lastIndexOf("user");
+  c.msgs.forEach((m, i) => {
+    const row = make("div", { className: "msg " + m.role }, col);
+    if (m.role === "assistant") {
+      const d = make("details", { hidden: !m.steps?.length, open: !!controller && i === c.msgs.length - 1 }, row);
+      make("summary", { textContent: `${m.steps?.length || 0} steps` }, d);
+      (m.steps || []).forEach(t => make("div", { textContent: t }, d));
+    }
+    format(make("div", { className: "body" }, row), m.content);
+    if (controller && i === c.msgs.length - 1 && m.role === "assistant") return;
+    const meta = make("div", { className: "meta" }, row);
+    if (m.t) make("span", { textContent: new Date(m.t).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) }, meta);
+    if (m.secs) make("span", { textContent: m.secs + "s" }, meta);
+    button("Copy", e => copy(m.content, e.target), meta);
+    const more = make("details", { className: "menu" }, meta);
+    make("summary", { textContent: "⋯" }, more);
+    const box = make("div", {}, more);
+    if (!controller) button("Remove", () => { c.msgs.splice(i, 1); save(); render(); }, box);
+    if (!controller && sample && m.role === "assistant" && i === c.msgs.length - 1) button("Continue", () => ask("Continue where you left off."), box);
+    button("Quote", () => { $("input").value = "> " + m.content.replace(/\n/g, "\n> ") + "\n\n" + $("input").value; grow(); $("input").focus(); }, box);
+    if (window.speechSynthesis) button("Read aloud", () => {
+      if (speechSynthesis.speaking) speechSynthesis.cancel();
+      else speechSynthesis.speak(new SpeechSynthesisUtterance(m.content));
+    }, box);
+    if (i === lastUser && !controller) button("Edit", () => {
+      $("input").value = m.content; c.msgs.splice(i); c.draft = m.content; save(); render(); grow(); $("input").focus();
+    }, box);
+    if (i === c.msgs.length - 1 && !controller && sample) button(m.role === "assistant" ? "Regenerate" : "Retry", () => generate(), box);
+  });
+  log.scrollTop = log.scrollHeight;
+}
+
+async function generate(){
+  const c = chat();
+  const old = c.msgs[c.msgs.length - 1].role === "assistant" ? c.msgs.pop() : null;
+  const recent = c.msgs.map(m => ({ role: m.role, content: m.content }));
+  while (recent[0].role !== "user") recent.shift();
+  recent[0].content = `You are a coding agent working in a small in-browser project. Plan briefly, then use your tools: write files, check_preview or run_js, and fix any errors before you finish. Web apps start at index.html; use plain HTML, CSS and JS with no external libraries, localStorage or infinite loops. There is no shell. ${$("plan").checked ? "PLAN ONLY mode: give a numbered plan and write no files or code." : ""} Current files: ${Object.keys(files()).join(", ") || "none"}. Tone: ${$("tone").value}. Reply length: ${$("length").value}. ${$("custom").value}\n\n${recent[0].content}`;
+  chat().snapshot = { ...files() };
+  const reply = { role: "assistant", content: "Thinking…", t: Date.now(), steps: [] };
+  c.msgs.push(reply);
+  controller = new AbortController();
+  $("send").textContent = "Stop";
+  render();
+  const body = $("log").querySelector(".msg:last-child .body");
+  let answer = "", problem = "";
+  try {
+    const result = await sample(recent, { signal: controller.signal, modelTier: "complex", ...($("plan").checked ? {} : { tools: tools(reply) }),
+      onText: ({ text }) => {
+        const log = $("log"), near = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
+        answer = text; format(body, text);
+        if (near) log.scrollTop = log.scrollHeight;
+      } });
+    answer = result.text;
+  } catch (err) {
+    answer = err.text || answer;
+    if (!controller.signal.aborted) problem = err.code === "rate_limited"
+      ? "Too many messages right now. Wait a moment, then retry."
+      : "Local model error: " + err.message;
+  }
+  if (!answer && reply.steps.length) answer = "Stopped before a final reply. The file changes are saved.";
+  reply.secs = Math.round((Date.now() - reply.t) / 1000);
+  if (answer) reply.content = answer;
+  else { c.msgs.pop(); if (old) c.msgs.push(old); }
+  controller = null;
+  $("send").textContent = "Send";
+  save(); render();
+  if (Object.keys(files()).length) preview();
+  if (problem) make("p", { className: "note", textContent: problem }, $("log"));
+}
+
+function grow(){ const i = $("input"); i.style.height = "auto"; i.style.height = i.scrollHeight + "px"; }
+$("form").onsubmit = e => {
+  e.preventDefault();
+  if (controller) return controller.abort();
+  const text = $("input").value.trim(), c = chat();
+  if (!text || !sample) return;
+  if (!c.msgs.length && c.title === "New chat") c.title = text.slice(0, 40);
+  c.msgs.push({ role: "user", content: text, t: Date.now() });
+  c.draft = ""; $("input").value = ""; grow();
+  generate();
+};
+$("input").oninput = () => { chat().draft = $("input").value; save(); grow(); };
+$("input").onkeydown = e => {
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!controller) $("form").requestSubmit(); }
+};
+document.onkeydown = e => {
+  if (e.key === "Escape" && controller) controller.abort();
+  if (e.altKey && e.code === "KeyN") { e.preventDefault(); newChat(); }
+};
+$("new").onclick = newChat;
+$("search").oninput = renderList;
+$("menu").onclick = () => $("side").classList.toggle("open");
+$("log").onclick = () => $("side").classList.remove("open");
+$("title").onchange = () => { chat().title = $("title").value.trim() || "New chat"; save(); renderList(); };
+$("pin").onclick = () => { if (controller) return; chat().pinned = !chat().pinned; save(); render(); };
+$("export").onclick = e => copy(chat().msgs.map(m => (m.role === "user" ? "You: " : "Bot: ") + m.content).join("\n\n"), e.target);
+$("del").onclick = () => {
+  if (controller) return;
+  if ($("del").textContent === "Delete") return $("del").textContent = "Confirm delete";
+  data.chats = data.chats.filter(c => c.id !== data.current);
+  data.chats.length ? open(data.chats[0].id) : newChat();
+};
+["tone", "length", "size", "custom"].forEach(id => {
+  if (data.prefs[id] != null) $(id).value = data.prefs[id];
+  $(id).onchange = () => { data.prefs[id] = $(id).value; document.documentElement.style.setProperty("--size", $("size").value); save(); };
+});
+document.documentElement.style.setProperty("--size", $("size").value);
+
+document.querySelectorAll(".tab").forEach(b => b.onclick = () => {
+  document.querySelectorAll(".tab,.pane").forEach(el => el.classList.toggle("on", el === b || el.id === b.dataset.p));
+});
+$("show").onclick = () => $("work").classList.add("open");
+$("close").onclick = () => $("work").classList.remove("open");
+$("reload").onclick = preview;
+$("openwork").onclick = () => { document.body.classList.remove("nofiles"); $("work").classList.add("open"); };
+$("files").onchange = () => showFiles();
+$("code").oninput = () => { files()[$("files").value] = $("code").value; save(); };
+$("copyfile").onclick = e => copy($("code").value, e.target);
+const past = []; let at = 0;
+$("cmd").onkeydown = async e => {
+  if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+    e.preventDefault();
+    at = Math.max(0, Math.min(past.length, at + (e.key === "ArrowUp" ? -1 : 1)));
+    return $("cmd").value = past[at] || "";
+  }
+  if (e.key !== "Enter") return;
+  const line = $("cmd").value.trim(); if (!line) return;
+  past.push(line); at = past.length; $("cmd").value = ""; term("$ " + line);
+  const [c, ...rest] = line.split(" "), arg = rest.join(" "), [x, y] = rest;
+  try {
+    if (c === "ls") term(Object.keys(files()).join("\n"));
+    else if (c === "cat") term(read(arg));
+    else if (c === "rm") remove(arg);
+    else if (c === "touch" && x) write(x, files()[clean(x)] || "");
+    else if ((c === "cp" || c === "mv") && y) { write(y, read(x)); if (c === "mv" && clean(x) !== clean(y)) remove(x); }
+    else if (c === "wc") { const t = read(arg); term(`${t.split("\n").length} lines, ${t.length} characters`); }
+    else if (c === "grep" && arg) Object.entries(files()).forEach(([n, t]) => t.split("\n").forEach((l, i) => l.includes(arg) && term(`${n}:${i + 1}: ${l.trim()}`)));
+    else if (c === "run" || c === "node") await runJS(read(arg));
+    else if (c === "js") await runJS(`console.log(${arg})`);
+    else if (c === "preview") await preview();
+    else if (c === "clear") $("out").textContent = "";
+    else term("ls, cat, rm, touch, cp, mv, wc, grep, run, js, preview, clear");
+  } catch (err) { term(err.message); }
+};
+function remove(p){ read(p); delete files()[clean(p)]; save(); showFiles(); }
+function ask(text){
+  if (controller || !sample) return;
+  $("work").classList.remove("open"); document.body.classList.remove("wide");
+  $("input").value = text; $("form").requestSubmit();
+}
+const named = () => { const n = $("fname").value.trim(); return n && !Object.hasOwn(files(), clean(n)) ? n : null; };
+$("fnew").onclick = () => { if (named()) write(named(), ""); else term("Enter a new file name."); };
+$("fren").onclick = () => { const o = $("files").value, n = named(); if (o && n) { write(n, read(o)); remove(o); showFiles(clean(n)); } };
+$("fdup").onclick = () => { const o = $("files").value; if (o) write("copy-" + o, read(o)); };
+$("fdel").onclick = e => {
+  if (!$("files").value) return;
+  if (e.target.textContent === "Delete") return e.target.textContent = "Confirm";
+  e.target.textContent = "Delete"; remove($("files").value);
+};
+$("import").onclick = () => $("pick").click();
+$("pick").onchange = async () => {
+  for (const f of $("pick").files) if (f.size < 200000) write(f.name, await f.text()); else term(f.name + " is too large.");
+  $("pick").value = "";
+};
+$("find").onkeydown = e => {
+  const q = $("find").value, t = $("code").value;
+  if (e.key !== "Enter" || !q) return;
+  let i = t.indexOf(q, $("code").selectionEnd);
+  if (i < 0) i = t.indexOf(q);
+  if (i >= 0) { $("code").focus(); $("code").setSelectionRange(i, i + q.length); }
+};
+$("json").onclick = () => {
+  try { write($("files").value, JSON.stringify(JSON.parse($("code").value), null, 2)); }
+  catch (e) { $("info").textContent = "Not valid JSON"; }
+};
+$("starter").onclick = () => {
+  if (Object.hasOwn(files(), "index.html")) return showFiles("index.html");
+  write("index.html", "<!doctype html>\n<h1>Hello</h1>\n"); preview();
+};
+$("undo").onclick = () => {
+  if (controller || !chat().snapshot) return;
+  chat().files = { ...chat().snapshot }; save(); showFiles(); preview();
+};
+let wait;
+$("code").addEventListener("input", () => { count(); clearTimeout(wait); if ($("auto").checked) wait = setTimeout(preview, 800); });
+$("code").onkeydown = e => {
+  if (e.key !== "Tab" || e.shiftKey) return;
+  e.preventDefault();
+  $("code").setRangeText("  ", $("code").selectionStart, $("code").selectionEnd, "end");
+  $("code").dispatchEvent(new Event("input"));
+};
+document.querySelectorAll("[data-ask]").forEach(b => b.onclick = () => $("files").value && ask(`${b.dataset.ask} the file ${$("files").value}.`));
+$("fix").onclick = async () => ask("Fix any problems in the preview. Console output:\n" + await preview());
+$("device").onchange = () => $("frame").style.width = $("device").value;
+$("expand").onclick = () => document.body.classList.toggle("wide");
+$("clear").onclick = () => $("out").textContent = "";
+$("dup").onclick = () => {
+  if (controller) return;
+  const c = { ...structuredClone(chat()), id: Date.now() };
+  c.title += " copy"; data.chats.unshift(c); open(c.id);
+};
+const accent = () => document.documentElement.style.setProperty("--accent", $("accent").value);
+if (data.prefs.accent) $("accent").value = data.prefs.accent;
+accent();
+$("accent").oninput = () => { data.prefs.accent = $("accent").value; accent(); save(); };
+document.addEventListener("keydown", e => {
+  if (!(e.ctrlKey || e.metaKey)) return;
+  if (e.key === "k") { e.preventDefault(); $("side").classList.add("open"); $("search").focus(); }
+  if (e.key === "s") { e.preventDefault(); preview(); }
+});
+
+document.addEventListener("click", e => document.querySelectorAll(".menu[open]").forEach(m => {
+  if (!m.contains(e.target) || (e.target.tagName === "BUTTON" && !/^(Confirm|Cop)/.test(e.target.textContent))) m.open = false;
+}));
+
+chat() ? open(data.current) : newChat();
+$("send").disabled = true;
+(async () => {
+  sample = window.claude ? await window.claude.use("sample") : null;
+  if (sample) { $("send").disabled = false; if (!controller) render(); }
+  else make("p", { className: "note", textContent: "AI replies aren’t available in this view. Open the artifact on claude.ai." }, $("log"));
+})();
+</script>
+</body>
+</html>

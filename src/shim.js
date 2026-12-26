@@ -1,0 +1,482 @@
+(() => {
+  "use strict";
+
+  const invoke = (cmd, args) => window.__TAURI__.core.invoke(cmd, args);
+  const listen = (event, handler) => window.__TAURI__.event.listen(event, handler);
+
+  const MAX_TOOL_STEPS = 15;
+  const RECENT_WINDOW_MESSAGES = 12;
+  const MAX_SUMMARY_CHARS = 2400;
+  const SUMMARY_STORAGE_KEY = "codeagent.rolling_summary.v1";
+
+  let setupPromise = null;
+  let currentStatusText = "";
+  let bannerEl = null;
+
+  // --- Setup status banner (fixed top button; retries on click if "Setup problem...") ---
+  function ensureBanner() {
+    if (bannerEl) return bannerEl;
+    const btn = document.createElement("button");
+    btn.id = "ca-setup-banner";
+    btn.type = "button";
+    btn.style.cssText = [
+      "position:fixed",
+      "top:0",
+      "left:50%",
+      "transform:translateX(-50%)",
+      "z-index:99999",
+      "padding:8px 16px",
+      "border:none",
+      "border-radius:0 0 10px 10px",
+      "background:#1e293b",
+      "color:#f8fafc",
+      "font:500 13px/1.3 system-ui,-apple-system,sans-serif",
+      "box-shadow:0 4px 14px rgba(0,0,0,0.35)",
+      "cursor:default",
+      "display:none",
+      "max-width:92vw",
+      "text-align:center",
+      "white-space:nowrap",
+      "overflow:hidden",
+      "text-overflow:ellipsis",
+    ].join(";");
+
+    btn.addEventListener("click", () => {
+      if (currentStatusText.startsWith("Setup problem")) {
+        setupPromise = null;
+        startSetup().catch(() => {});
+      }
+    });
+
+    if (document.body) {
+      document.body.appendChild(btn);
+    } else {
+      document.addEventListener("DOMContentLoaded", () => {
+        if (!btn.parentNode) document.body.appendChild(btn);
+      });
+    }
+    bannerEl = btn;
+    return btn;
+  }
+
+  function updateBanner(text) {
+    currentStatusText = String(text || "").trim();
+    const btn = ensureBanner();
+    if (!currentStatusText || currentStatusText === "Ready") {
+      btn.style.display = "none";
+      btn.textContent = "";
+      return;
+    }
+    btn.textContent = currentStatusText;
+    btn.style.display = "block";
+    if (currentStatusText.startsWith("Setup problem")) {
+      btn.style.background = "#7f1d1d";
+      btn.style.color = "#fef2f2";
+      btn.style.cursor = "pointer";
+      btn.title = "Click to retry setup";
+    } else {
+      btn.style.background = "#1e293b";
+      btn.style.color = "#f8fafc";
+      btn.style.cursor = "default";
+      btn.title = "";
+    }
+  }
+
+  async function startSetup() {
+    if (setupPromise) return setupPromise;
+    updateBanner("Checking local AI engine...");
+    setupPromise = invoke("setup").catch((err) => {
+      const msg = typeof err === "string" ? err : err?.message || String(err);
+      updateBanner(msg.startsWith("Setup problem") ? msg : `Setup problem: ${msg}`);
+      setupPromise = null;
+      throw err;
+    });
+    return setupPromise;
+  }
+
+  // Subscribe to backend setup-status events immediately
+  if (window.__TAURI__?.event?.listen) {
+    listen("setup-status", (event) => updateBanner(event.payload));
+  }
+
+  // --- Feature 1: Auto-toggle thinking (`think: true/false`) per prompt ---
+  function shouldThink(userText, toolCount = 0, isFollowUpStep = false) {
+    const text = String(userText || "").trim();
+    const lower = text.toLowerCase();
+
+    if (!text) return false;
+
+    // Follow-up tool steps enable thinking when inspecting errors, diffs, or failures
+    if (isFollowUpStep) {
+      return /\b(error|exception|failed|undefined|null|syntax|traceback|stack|mismatch|conflict|fix|broken|assert)\b/i.test(
+        text
+      );
+    }
+
+    // Clearly casual / short non-code prompts -> fast non-thinking mode
+    const casualGreeting =
+      /^(hi|hey|hello|yo|sup|thanks|thank you|ok|okay|cool|nice|got it|bye|good morning|good night)[!.\s]*$/i;
+    if (casualGreeting.test(text)) return false;
+
+    const codeIntent =
+      /\b(build|create|code|write|implement|refactor|debug|fix|patch|error|bug|crash|test|compile|typescript|javascript|python|rust|html|css|sql|json|yaml|api|endpoint|function|class|component|module|script|diff|merge|deploy|regex|algorithm|optimize|architecture|multi-?file|rename|scaffold|migrate)\b/i;
+
+    const hasCodeBlockOrPath = /```|`[^`]+`|\.[a-z0-9]{1,5}\b|\//i.test(text);
+
+    if (codeIntent.test(lower) || hasCodeBlockOrPath) return true;
+
+    // Short general explanations or simple questions without coding signals -> think: false
+    if (text.length < 140 && toolCount === 0) return false;
+
+    // Longer prompts with tools available usually represent real engineering tasks
+    return text.length >= 220 || (toolCount > 0 && text.length >= 120);
+  }
+
+  // --- Feature 2: Broader rolling project memory (file tree + rolling summary) ---
+  function getConversationKey() {
+    try {
+      return String(
+        window.__ACTIVE_CHAT_ID__ ??
+          localStorage.getItem("activeChatId") ??
+          "default"
+      );
+    } catch {
+      return "default";
+    }
+  }
+
+  function loadRollingSummary(convoKey) {
+    try {
+      const all = JSON.parse(localStorage.getItem(SUMMARY_STORAGE_KEY) || "{}");
+      return typeof all[convoKey] === "string" ? all[convoKey] : "";
+    } catch {
+      return "";
+    }
+  }
+
+  function saveRollingSummary(convoKey, summary) {
+    try {
+      const all = JSON.parse(localStorage.getItem(SUMMARY_STORAGE_KEY) || "{}");
+      all[convoKey] = summary.slice(0, MAX_SUMMARY_CHARS);
+      localStorage.setItem(SUMMARY_STORAGE_KEY, JSON.stringify(all));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }
+
+  function buildFileTreeSummary(toolMap) {
+    try {
+      // Preferred path: direct read-only hook exposed by src/index.html
+      if (typeof window.__CODE_AGENT_FILES__ === "function") {
+        const fileObj = window.__CODE_AGENT_FILES__() || {};
+        const entries = Object.entries(fileObj);
+        if (entries.length === 0) return "";
+
+        const lines = entries.slice(0, 60).map(([path, content]) => {
+          const text = typeof content === "string" ? content : "";
+          const count = text ? text.split(/\r?\n/).length : 0;
+          return `- ${path} (${count} lines)`;
+        });
+        if (entries.length > 60) {
+          lines.push(`- ... (${entries.length - 60} more files)`);
+        }
+        return `Project file tree:\n${lines.join("\n")}`;
+      }
+
+      // Fallback: if toolMap provides list_files (sync/async)
+      if (toolMap && typeof toolMap.list_files?.execute === "function") {
+        return "";
+      }
+      return "";
+    } catch {
+      return "";
+    }
+  }
+
+  function compressOldMessages(existingSummary, droppedMessages) {
+    const snippets = [];
+    for (const m of droppedMessages) {
+      if (!m || m.role === "system") continue;
+      const content =
+        typeof m.content === "string"
+          ? m.content.replace(/\s+/g, " ").trim()
+          : "";
+      if (!content) continue;
+      const label =
+        m.role === "user"
+          ? "User"
+          : m.role === "tool"
+          ? "Tool"
+          : "Assistant";
+      const clipped = content.length > 160 ? `${content.slice(0, 157)}...` : content;
+      snippets.push(`${label}: ${clipped}`);
+    }
+    if (snippets.length === 0) return existingSummary;
+
+    const merged = [existingSummary, snippets.join(" | ")]
+      .filter(Boolean)
+      .join("\n");
+
+    return merged.length > MAX_SUMMARY_CHARS
+      ? merged.slice(merged.length - MAX_SUMMARY_CHARS)
+      : merged;
+  }
+
+  function applyRollingMemory(messages, fileTreeText, convoKey) {
+    const systemMsgs = [];
+    const nonSystem = [];
+
+    for (const msg of messages) {
+      if (msg?.role === "system") {
+        systemMsgs.push({ ...msg });
+      } else {
+        nonSystem.push(msg);
+      }
+    }
+
+    let summary = loadRollingSummary(convoKey);
+    let recent = nonSystem;
+
+    if (nonSystem.length > RECENT_WINDOW_MESSAGES) {
+      const cut = nonSystem.length - RECENT_WINDOW_MESSAGES;
+      const dropped = nonSystem.slice(0, cut);
+      recent = nonSystem.slice(cut);
+      summary = compressOldMessages(summary, dropped);
+      saveRollingSummary(convoKey, summary);
+    }
+
+    const baseSystemContent = systemMsgs
+      .map((m) => (typeof m.content === "string" ? m.content : ""))
+      .filter(Boolean)
+      .join("\n\n");
+
+    const extras = [];
+    if (fileTreeText) extras.push(fileTreeText);
+    if (summary) extras.push(`Rolling conversation summary:\n${summary}`);
+
+    const combinedSystem = [baseSystemContent, ...extras]
+      .filter(Boolean)
+      .join("\n\n");
+
+    const out = [];
+    if (combinedSystem) {
+      out.push({ role: "system", content: combinedSystem });
+    }
+    out.push(...recent);
+    return out;
+  }
+
+  function normalizeMessages(rawMessages) {
+    return (rawMessages || []).map((m) => {
+      const clean = { role: m.role, content: m.content ?? "" };
+      if (Array.isArray(m.tool_calls) && m.tool_calls.length > 0) {
+        clean.tool_calls = m.tool_calls;
+      }
+      if (m.name) clean.name = m.name;
+      // Intentionally never forward `thinking` back to Ollama
+      return clean;
+    });
+  }
+
+  function toOllamaTools(tools) {
+    if (!Array.isArray(tools) || tools.length === 0) return null;
+    return tools.map((t) => {
+      // Already in Ollama schema
+      if (t?.type === "function" && t?.function) return t;
+      return {
+        type: "function",
+        function: {
+          name: t.name,
+          description: t.description || "",
+          parameters: t.inputSchema || { type: "object", properties: {} },
+        },
+      };
+    });
+  }
+
+  async function stopChat() {
+    try {
+      await invoke("stop");
+    } catch {
+      // Ignore if no request is active
+    }
+  }
+
+  // --- Main localSample matching index.html: sample(messages, { signal, tools, onText }) ---
+  async function localSample(inputMessages = [], opts = {}) {
+    await startSetup();
+
+    const { signal = null, tools = [], onText = null, options = {} } = opts;
+
+    const toolArray = Array.isArray(tools) ? tools : [];
+    const toolMap = Object.create(null);
+    for (const t of toolArray) {
+      if (t?.name) toolMap[t.name] = t;
+    }
+    const ollamaTools = toOllamaTools(toolArray);
+
+    const convoKey = getConversationKey();
+    const fileTreeText = buildFileTreeSummary(toolMap);
+    let messages = normalizeMessages(inputMessages);
+
+    let accumulatedText = "";
+    const onAbort = () => {
+      stopChat();
+    };
+    if (signal) {
+      if (signal.aborted) {
+        const err = new Error("Stopped by user.");
+        err.name = "AbortError";
+        throw err;
+      }
+      signal.addEventListener("abort", onAbort, { once: true });
+    }
+
+    const unlistenChunk = await listen("chat-chunk", (event) => {
+      const delta = event?.payload?.content;
+      if (delta) {
+        accumulatedText += delta;
+        if (typeof onText === "function") {
+          onText({ text: accumulatedText });
+        }
+      }
+    });
+
+    try {
+      let lastReply = { role: "assistant", content: "", thinking: "", tool_calls: [] };
+
+      for (let step = 0; step < MAX_TOOL_STEPS; step++) {
+        if (signal?.aborted) {
+          const err = new Error("Stopped by user.");
+          err.name = "AbortError";
+          err.text = accumulatedText;
+          throw err;
+        }
+
+        const isFollowUp = step > 0;
+        const latestMsg = [...messages]
+          .reverse()
+          .find((m) => m.role === (isFollowUp ? "tool" : "user"));
+        const promptText =
+          typeof latestMsg?.content === "string" ? latestMsg.content : "";
+
+        const think = shouldThink(promptText, toolArray.length, isFollowUp);
+        const windowedMessages = applyRollingMemory(messages, fileTreeText, convoKey);
+
+        // Separate step separator if streaming resumed after tool execution
+        if (step > 0 && accumulatedText && !accumulatedText.endsWith("\n")) {
+          accumulatedText += "\n\n";
+        }
+
+        lastReply = await invoke("chat", {
+          messages: windowedMessages,
+          tools: ollamaTools,
+          think,
+          options: { num_ctx: 8192, ...options },
+        });
+
+        // Strip `thinking` before pushing assistant reply back into messages
+        const assistantEntry = {
+          role: lastReply.role || "assistant",
+          content: lastReply.content || "",
+        };
+        if (Array.isArray(lastReply.tool_calls) && lastReply.tool_calls.length > 0) {
+          assistantEntry.tool_calls = lastReply.tool_calls;
+        }
+        messages.push(assistantEntry);
+
+        const calls = lastReply.tool_calls || [];
+        if (calls.length === 0) {
+          if (!accumulatedText && lastReply.content) {
+            accumulatedText = lastReply.content;
+            if (typeof onText === "function") onText({ text: accumulatedText });
+          }
+          break;
+        }
+
+        for (const call of calls) {
+          if (signal?.aborted) {
+            const err = new Error("Stopped by user.");
+            err.name = "AbortError";
+            err.text = accumulatedText;
+            throw err;
+          }
+
+          const fnName = call?.function?.name || call?.name;
+          let fnArgs = call?.function?.arguments ?? call?.arguments ?? {};
+          if (typeof fnArgs === "string") {
+            try {
+              fnArgs = JSON.parse(fnArgs);
+            } catch {
+              fnArgs = {};
+            }
+          }
+
+          const handler = toolMap[fnName];
+          let result;
+          try {
+            if (handler && typeof handler.execute === "function") {
+              result = await handler.execute(fnArgs);
+            } else {
+              result = `Error: Unknown tool "${fnName}"`;
+            }
+          } catch (err) {
+            if (signal?.aborted) {
+              const abortErr = new Error("Stopped by user.");
+              abortErr.name = "AbortError";
+              abortErr.text = accumulatedText;
+              throw abortErr;
+            }
+            result = `Error: ${err?.message || String(err)}`;
+          }
+
+          messages.push({
+            role: "tool",
+            name: fnName,
+            content:
+              typeof result === "string" ? result : JSON.stringify(result),
+          });
+        }
+      }
+
+      const finalText = accumulatedText || lastReply.content || "";
+      return {
+        text: finalText,
+        role: lastReply.role || "assistant",
+        content: lastReply.content || "",
+        thinking: lastReply.thinking || "",
+        tool_calls: lastReply.tool_calls || [],
+      };
+    } catch (err) {
+      if (err && typeof err === "object" && err.text == null) {
+        err.text = accumulatedText;
+      }
+      throw err;
+    } finally {
+      unlistenChunk();
+      if (signal) signal.removeEventListener("abort", onAbort);
+    }
+  }
+
+  // Expose compatibility shim matching index.html:
+  // sample = await window.claude.use("sample");
+  window.claude = window.claude || {};
+  window.claude.use = async () => localSample;
+  window.codeAgent = {
+    setup: startSetup,
+    stop: stopChat,
+    shouldThink,
+    localSample,
+  };
+
+  // Start background setup check shortly after DOM loads
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", () => {
+      ensureBanner();
+      startSetup().catch(() => {});
+    });
+  } else {
+    ensureBanner();
+    startSetup().catch(() => {});
+  }
+})();
