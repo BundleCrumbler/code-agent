@@ -19,9 +19,3 @@ Install any toolchains you want the agent to compile and run (it calls `check_to
 - C# (`dotnet` .NET SDK)
 - Go (`go`)
 
-## Pushing and releasing
-
-1. Extract this zip into the root of `BundleCrumbler/code-agent` (replacing old files).
-2. Confirm **Settings → Actions → General → Workflow permissions** is set to **Read and write permissions**.
-3. Push to `main` (or run **Actions → Release → Run workflow**).
-4. Download `Code Agent_1.1.0_x64-setup.exe` from **Releases**.
