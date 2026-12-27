@@ -1,10 +1,13 @@
 use serde::Serialize;
 use std::fs;
+use std::io::{BufRead, BufReader};
 use std::path::{Component, Path, PathBuf};
-use std::process::Stdio;
-use std::time::Duration;
-use tauri::{AppHandle, Manager};
-use tokio::process::Command;
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_dialog::DialogExt;
 
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -15,6 +18,18 @@ const MAX_READ_BYTES: u64 = 102_400;
 const MAX_LIST_ENTRIES: usize = 200;
 
 const SKIP_DIRS: [&str; 5] = ["target", "node_modules", ".git", "bin", "obj"];
+
+pub struct WorkspaceState {
+    custom_root: Mutex<Option<PathBuf>>,
+}
+
+impl WorkspaceState {
+    pub fn new() -> Self {
+        Self {
+            custom_root: Mutex::new(None),
+        }
+    }
+}
 
 #[derive(Debug, Serialize)]
 pub struct ToolchainInfo {
@@ -46,7 +61,12 @@ pub struct SearchHit {
     pub text: String,
 }
 
-fn workspace_root(app: &AppHandle) -> Result<PathBuf, String> {
+#[derive(Debug, Serialize)]
+pub struct SystemInfo {
+    pub ram_gb: u64,
+}
+
+fn default_workspace_root(app: &AppHandle) -> Result<PathBuf, String> {
     let base = app
         .path()
         .app_local_data_dir()
@@ -56,6 +76,17 @@ fn workspace_root(app: &AppHandle) -> Result<PathBuf, String> {
         fs::create_dir_all(&ws).map_err(|e| format!("Could not create workspace dir: {e}"))?;
     }
     Ok(ws)
+}
+
+fn workspace_root(app: &AppHandle, ws_state: &WorkspaceState) -> Result<PathBuf, String> {
+    if let Ok(guard) = ws_state.custom_root.lock() {
+        if let Some(ref p) = *guard {
+            if p.is_dir() {
+                return Ok(p.clone());
+            }
+        }
+    }
+    default_workspace_root(app)
 }
 
 fn resolve_safe_path(root: &Path, rel: &str) -> Result<PathBuf, String> {
@@ -73,7 +104,10 @@ fn resolve_safe_path(root: &Path, rel: &str) -> Result<PathBuf, String> {
                 return Err("Path traversal ('..') is not allowed.".to_string());
             }
             Component::RootDir | Component::Prefix(_) => {
-                return Err("Absolute paths are not allowed; use a path relative to the workspace.".to_string());
+                return Err(
+                    "Absolute paths are not allowed; use a path relative to the workspace."
+                        .to_string(),
+                );
             }
         }
     }
@@ -84,11 +118,10 @@ fn resolve_safe_path(root: &Path, rel: &str) -> Result<PathBuf, String> {
 
     let joined = root.join(&clean);
 
-    // Extra symlink/canonical check when the path already exists on disk
     if joined.exists() {
         let canon_root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-        let canon_target = fs::canonicalize(&joined)
-            .map_err(|e| format!("Could not resolve path: {e}"))?;
+        let canon_target =
+            fs::canonicalize(&joined).map_err(|e| format!("Could not resolve path: {e}"))?;
         if !canon_target.starts_with(&canon_root) {
             return Err("Resolved path escapes the workspace directory.".to_string());
         }
@@ -105,55 +138,263 @@ fn cap_output(text: &str) -> String {
     format!("{truncated}\n... [output truncated at {MAX_OUTPUT_CHARS} chars]")
 }
 
-fn combine_streams(stdout: &[u8], stderr: &[u8]) -> String {
-    let out = String::from_utf8_lossy(stdout);
-    let err = String::from_utf8_lossy(stderr);
-    let mut combined = String::new();
-    if !out.trim().is_empty() {
-        combined.push_str(&out);
-    }
-    if !err.trim().is_empty() {
-        if !combined.is_empty() && !combined.ends_with('\n') {
-            combined.push('\n');
-        }
-        combined.push_str(&err);
-    }
-    cap_output(combined.trim_end())
-}
-
 fn configure_hidden(cmd: &mut Command) {
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
+        .stderr(Stdio::piped());
 
     #[cfg(target_os = "windows")]
     {
+        use std::os::windows::process::CommandExt;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
 }
 
-async fn run_with_timeout(cmd: &mut Command, timeout_secs: u64) -> Result<CommandResult, String> {
-    configure_hidden(cmd);
+fn run_streaming_sync(
+    app: Option<AppHandle>,
+    mut cmd: Command,
+    timeout_secs: u64,
+    emit_live: bool,
+) -> Result<CommandResult, String> {
+    configure_hidden(&mut cmd);
     let secs = timeout_secs.clamp(1, 120);
 
-    match tokio::time::timeout(Duration::from_secs(secs), cmd.output()).await {
-        Ok(Ok(out)) => Ok(CommandResult {
-            exit_code: out.status.code(),
-            timed_out: false,
-            output: combine_streams(&out.stdout, &out.stderr),
-        }),
-        Ok(Err(e)) => Err(format!("Failed to run process: {e}")),
-        Err(_) => Ok(CommandResult {
-            exit_code: None,
-            timed_out: true,
-            output: format!("Command timed out after {secs}s."),
-        }),
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Failed to start process: {e}"))?;
+
+    let collected = Arc::new(Mutex::new(String::new()));
+
+    let stdout_handle = child.stdout.take().map(|stdout| {
+        let buf = Arc::clone(&collected);
+        let app_c = app.clone();
+        thread::spawn(move || {
+            let reader = BufReader::new(stdout);
+            for line_res in reader.lines() {
+                let Ok(line) = line_res else {
+                    break;
+                };
+                if emit_live {
+                    if let Some(ref handle) = app_c {
+                        let _ = handle.emit("cmd_output", &line);
+                    }
+                }
+                if let Ok(mut g) = buf.lock() {
+                    if g.chars().count() < MAX_OUTPUT_CHARS + 512 {
+                        if !g.is_empty() {
+                            g.push('\n');
+                        }
+                        g.push_str(&line);
+                    }
+                }
+            }
+        })
+    });
+
+    let stderr_handle = child.stderr.take().map(|stderr| {
+        let buf = Arc::clone(&collected);
+        let app_c = app.clone();
+        thread::spawn(move || {
+            let reader = BufReader::new(stderr);
+            for line_res in reader.lines() {
+                let Ok(line) = line_res else {
+                    break;
+                };
+                if emit_live {
+                    if let Some(ref handle) = app_c {
+                        let _ = handle.emit("cmd_output", &line);
+                    }
+                }
+                if let Ok(mut g) = buf.lock() {
+                    if g.chars().count() < MAX_OUTPUT_CHARS + 512 {
+                        if !g.is_empty() {
+                            g.push('\n');
+                        }
+                        g.push_str(&line);
+                    }
+                }
+            }
+        })
+    });
+
+    let deadline = Instant::now() + Duration::from_secs(secs);
+    let mut timed_out = false;
+    let exit_code;
+
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                exit_code = status.code();
+                break;
+            }
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    timed_out = true;
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    exit_code = None;
+                    break;
+                }
+                thread::sleep(Duration::from_millis(40));
+            }
+            Err(e) => {
+                return Err(format!("Failed while waiting on process: {e}"));
+            }
+        }
+    }
+
+    if let Some(h) = stdout_handle {
+        let _ = h.join();
+    }
+    if let Some(h) = stderr_handle {
+        let _ = h.join();
+    }
+
+    let mut out = collected
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+
+    if timed_out {
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(&format!("Command timed out after {secs}s."));
+    }
+
+    Ok(CommandResult {
+        exit_code,
+        timed_out,
+        output: cap_output(out.trim_end()),
+    })
+}
+
+async fn run_streaming(
+    app: &AppHandle,
+    cmd: Command,
+    timeout_secs: u64,
+    emit_live: bool,
+) -> Result<CommandResult, String> {
+    let app_clone = app.clone();
+    tokio::task::spawn_blocking(move || {
+        run_streaming_sync(Some(app_clone), cmd, timeout_secs, emit_live)
+    })
+    .await
+    .map_err(|e| format!("Process task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn pick_project_folder(
+    app: AppHandle,
+    ws_state: State<'_, WorkspaceState>,
+) -> Result<Option<String>, String> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog().file().pick_folder(move |folder| {
+        let _ = tx.send(folder);
+    });
+
+    let chosen = rx.await.ok().flatten();
+    let Some(file_path) = chosen else {
+        return Ok(None);
+    };
+
+    let path = file_path
+        .into_path()
+        .map_err(|e| format!("Invalid selected folder path: {e}"))?;
+    if !path.is_dir() {
+        return Err("Selected path is not a directory.".to_string());
+    }
+
+    let path_str = path.to_string_lossy().to_string();
+    if let Ok(mut guard) = ws_state.custom_root.lock() {
+        *guard = Some(path);
+    }
+    Ok(Some(path_str))
+}
+
+#[tauri::command]
+pub async fn get_project_folder(
+    app: AppHandle,
+    ws_state: State<'_, WorkspaceState>,
+) -> Result<String, String> {
+    let root = workspace_root(&app, &ws_state)?;
+    Ok(root.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+pub async fn reset_project_folder(
+    app: AppHandle,
+    ws_state: State<'_, WorkspaceState>,
+) -> Result<String, String> {
+    if let Ok(mut guard) = ws_state.custom_root.lock() {
+        *guard = None;
+    }
+    let root = default_workspace_root(&app)?;
+    Ok(root.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+pub fn get_system_info() -> SystemInfo {
+    #[cfg(target_os = "windows")]
+    {
+        #[repr(C)]
+        struct MemoryStatusEx {
+            dw_length: u32,
+            dw_memory_load: u32,
+            ull_total_phys: u64,
+            ull_avail_phys: u64,
+            ull_total_page_file: u64,
+            ull_avail_page_file: u64,
+            ull_total_virtual: u64,
+            ull_avail_virtual: u64,
+            ull_avail_extended_virtual: u64,
+        }
+
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GlobalMemoryStatusEx(lp_buffer: *mut MemoryStatusEx) -> i32;
+        }
+
+        let mut status = MemoryStatusEx {
+            dw_length: std::mem::size_of::<MemoryStatusEx>() as u32,
+            dw_memory_load: 0,
+            ull_total_phys: 0,
+            ull_avail_phys: 0,
+            ull_total_page_file: 0,
+            ull_avail_page_file: 0,
+            ull_total_virtual: 0,
+            ull_avail_virtual: 0,
+            ull_avail_extended_virtual: 0,
+        };
+        let ok = unsafe { GlobalMemoryStatusEx(&mut status) };
+        if ok != 0 {
+            let gb = (status.ull_total_phys as f64 / 1_073_741_824.0).round() as u64;
+            return SystemInfo { ram_gb: gb };
+        }
+        SystemInfo { ram_gb: 0 }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let mut ram_gb = 0;
+        if let Ok(meminfo) = fs::read_to_string("/proc/meminfo") {
+            for line in meminfo.lines() {
+                if let Some(rest) = line.strip_prefix("MemTotal:") {
+                    if let Some(kb_str) = rest.split_whitespace().next() {
+                        if let Ok(kb) = kb_str.parse::<u64>() {
+                            ram_gb = (kb as f64 / 1_048_576.0).round() as u64;
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+        SystemInfo { ram_gb }
     }
 }
 
 #[tauri::command]
-pub async fn check_toolchains() -> Result<Vec<ToolchainInfo>, String> {
+pub async fn check_toolchains(app: AppHandle) -> Result<Vec<ToolchainInfo>, String> {
     let probes: [(&str, &[&str]); 12] = [
         ("python", &["--version"]),
         ("python3", &["--version"]),
@@ -173,7 +414,7 @@ pub async fn check_toolchains() -> Result<Vec<ToolchainInfo>, String> {
     for (bin, args) in probes {
         let mut cmd = Command::new(bin);
         cmd.args(args);
-        match run_with_timeout(&mut cmd, 5).await {
+        match run_streaming(&app, cmd, 5, false).await {
             Ok(res) if !res.timed_out && res.exit_code == Some(0) => {
                 let first_line = res
                     .output
@@ -202,6 +443,7 @@ pub async fn check_toolchains() -> Result<Vec<ToolchainInfo>, String> {
 #[tauri::command]
 pub async fn run_command(
     app: AppHandle,
+    ws_state: State<'_, WorkspaceState>,
     command: String,
     timeout_secs: Option<u64>,
 ) -> Result<CommandResult, String> {
@@ -210,8 +452,9 @@ pub async fn run_command(
         return Err("Command cannot be empty.".to_string());
     }
 
-    let root = workspace_root(&app)?;
+    let root = workspace_root(&app, &ws_state)?;
     let secs = timeout_secs.unwrap_or(DEFAULT_TIMEOUT_SECS);
+    let _ = app.emit("cmd_output", format!("$ {cmd_str}"));
 
     let mut cmd = if cfg!(target_os = "windows") {
         let mut c = Command::new("cmd");
@@ -224,17 +467,18 @@ pub async fn run_command(
     };
 
     cmd.current_dir(&root);
-    run_with_timeout(&mut cmd, secs).await
+    run_streaming(&app, cmd, secs, true).await
 }
 
 #[tauri::command]
 pub async fn run_file(
     app: AppHandle,
+    ws_state: State<'_, WorkspaceState>,
     path: String,
     content: Option<String>,
     timeout_secs: Option<u64>,
 ) -> Result<RunFileResult, String> {
-    let root = workspace_root(&app)?;
+    let root = workspace_root(&app, &ws_state)?;
     let file_path = resolve_safe_path(&root, &path)?;
     let secs = timeout_secs.unwrap_or(DEFAULT_TIMEOUT_SECS);
 
@@ -262,16 +506,18 @@ pub async fn run_file(
         .and_then(|s| s.to_str())
         .unwrap_or("program");
 
+    let _ = app.emit("cmd_output", format!("$ run {path}"));
+
     match ext.as_str() {
         "py" => {
             let mut cmd = Command::new("python");
             cmd.arg(&file_path).current_dir(file_dir);
-            let res = match run_with_timeout(&mut cmd, secs).await {
+            let res = match run_streaming(&app, cmd, secs, true).await {
                 Ok(r) => r,
                 Err(_) => {
                     let mut fallback = Command::new("python3");
                     fallback.arg(&file_path).current_dir(file_dir);
-                    run_with_timeout(&mut fallback, secs).await?
+                    run_streaming(&app, fallback, secs, true).await?
                 }
             };
             Ok(RunFileResult {
@@ -285,7 +531,7 @@ pub async fn run_file(
         "js" | "mjs" | "cjs" => {
             let mut cmd = Command::new("node");
             cmd.arg(&file_path).current_dir(file_dir);
-            let res = run_with_timeout(&mut cmd, secs).await?;
+            let res = run_streaming(&app, cmd, secs, true).await?;
             Ok(RunFileResult {
                 language: "javascript".to_string(),
                 exit_code: res.exit_code,
@@ -297,7 +543,7 @@ pub async fn run_file(
         "go" => {
             let mut cmd = Command::new("go");
             cmd.arg("run").arg(&file_path).current_dir(file_dir);
-            let res = run_with_timeout(&mut cmd, secs).await?;
+            let res = run_streaming(&app, cmd, secs, true).await?;
             Ok(RunFileResult {
                 language: "go".to_string(),
                 exit_code: res.exit_code,
@@ -325,7 +571,7 @@ pub async fn run_file(
                 .arg("-o")
                 .arg(&exe_path)
                 .current_dir(file_dir);
-            let cres = run_with_timeout(&mut compile, secs).await?;
+            let cres = run_streaming(&app, compile, secs, true).await?;
             if cres.timed_out || cres.exit_code != Some(0) {
                 return Ok(RunFileResult {
                     language: lang.to_string(),
@@ -338,7 +584,7 @@ pub async fn run_file(
 
             let mut run = Command::new(&exe_path);
             run.current_dir(file_dir);
-            let rres = run_with_timeout(&mut run, secs).await?;
+            let rres = run_streaming(&app, run, secs, true).await?;
             Ok(RunFileResult {
                 language: lang.to_string(),
                 exit_code: rres.exit_code,
@@ -357,7 +603,7 @@ pub async fn run_file(
                 };
                 let mut cmd = Command::new("cargo");
                 cmd.arg("run").arg("--quiet").current_dir(cargo_dir);
-                let res = run_with_timeout(&mut cmd, secs).await?;
+                let res = run_streaming(&app, cmd, secs, true).await?;
                 return Ok(RunFileResult {
                     language: "rust".to_string(),
                     exit_code: res.exit_code,
@@ -380,7 +626,7 @@ pub async fn run_file(
                 .arg("-o")
                 .arg(&exe_path)
                 .current_dir(file_dir);
-            let cres = run_with_timeout(&mut compile, secs).await?;
+            let cres = run_streaming(&app, compile, secs, true).await?;
             if cres.timed_out || cres.exit_code != Some(0) {
                 return Ok(RunFileResult {
                     language: "rust".to_string(),
@@ -393,7 +639,7 @@ pub async fn run_file(
 
             let mut run = Command::new(&exe_path);
             run.current_dir(file_dir);
-            let rres = run_with_timeout(&mut run, secs).await?;
+            let rres = run_streaming(&app, run, secs, true).await?;
             Ok(RunFileResult {
                 language: "rust".to_string(),
                 exit_code: rres.exit_code,
@@ -405,7 +651,7 @@ pub async fn run_file(
         "java" => {
             let mut compile = Command::new("javac");
             compile.arg(&file_path).current_dir(file_dir);
-            let cres = run_with_timeout(&mut compile, secs).await?;
+            let cres = run_streaming(&app, compile, secs, true).await?;
             if cres.timed_out || cres.exit_code != Some(0) {
                 return Ok(RunFileResult {
                     language: "java".to_string(),
@@ -421,7 +667,7 @@ pub async fn run_file(
                 .arg(file_dir)
                 .arg(stem)
                 .current_dir(file_dir);
-            let rres = run_with_timeout(&mut run, secs).await?;
+            let rres = run_streaming(&app, run, secs, true).await?;
             Ok(RunFileResult {
                 language: "java".to_string(),
                 exit_code: rres.exit_code,
@@ -453,7 +699,7 @@ pub async fn run_file(
 
             let mut cmd = Command::new("dotnet");
             cmd.arg("run").current_dir(file_dir);
-            let res = run_with_timeout(&mut cmd, secs).await?;
+            let res = run_streaming(&app, cmd, secs, true).await?;
             Ok(RunFileResult {
                 language: "csharp".to_string(),
                 exit_code: res.exit_code,
@@ -467,7 +713,7 @@ pub async fn run_file(
             cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
                 .arg(&file_path)
                 .current_dir(file_dir);
-            let res = run_with_timeout(&mut cmd, secs).await?;
+            let res = run_streaming(&app, cmd, secs, true).await?;
             Ok(RunFileResult {
                 language: "powershell".to_string(),
                 exit_code: res.exit_code,
@@ -479,7 +725,7 @@ pub async fn run_file(
         "sh" => {
             let mut cmd = Command::new("sh");
             cmd.arg(&file_path).current_dir(file_dir);
-            let res = run_with_timeout(&mut cmd, secs).await?;
+            let res = run_streaming(&app, cmd, secs, true).await?;
             Ok(RunFileResult {
                 language: "shell".to_string(),
                 exit_code: res.exit_code,
@@ -517,8 +763,12 @@ fn collect_files(root: &Path, dir: &Path, out: &mut Vec<String>) {
 }
 
 #[tauri::command]
-pub async fn fs_list(app: AppHandle, subdir: Option<String>) -> Result<Vec<String>, String> {
-    let root = workspace_root(&app)?;
+pub async fn fs_list(
+    app: AppHandle,
+    ws_state: State<'_, WorkspaceState>,
+    subdir: Option<String>,
+) -> Result<Vec<String>, String> {
+    let root = workspace_root(&app, &ws_state)?;
     let start = match subdir {
         Some(ref s) if !s.trim().is_empty() => resolve_safe_path(&root, s)?,
         _ => root.clone(),
@@ -530,8 +780,12 @@ pub async fn fs_list(app: AppHandle, subdir: Option<String>) -> Result<Vec<Strin
 }
 
 #[tauri::command]
-pub async fn fs_read(app: AppHandle, path: String) -> Result<String, String> {
-    let root = workspace_root(&app)?;
+pub async fn fs_read(
+    app: AppHandle,
+    ws_state: State<'_, WorkspaceState>,
+    path: String,
+) -> Result<String, String> {
+    let root = workspace_root(&app, &ws_state)?;
     let target = resolve_safe_path(&root, &path)?;
     let meta = fs::metadata(&target).map_err(|e| format!("File not found: {e}"))?;
     if meta.len() > MAX_READ_BYTES {
@@ -545,8 +799,13 @@ pub async fn fs_read(app: AppHandle, path: String) -> Result<String, String> {
 }
 
 #[tauri::command]
-pub async fn fs_write(app: AppHandle, path: String, content: String) -> Result<String, String> {
-    let root = workspace_root(&app)?;
+pub async fn fs_write(
+    app: AppHandle,
+    ws_state: State<'_, WorkspaceState>,
+    path: String,
+    content: String,
+) -> Result<String, String> {
+    let root = workspace_root(&app, &ws_state)?;
     let target = resolve_safe_path(&root, &path)?;
     if let Some(parent) = target.parent() {
         fs::create_dir_all(parent)
@@ -557,8 +816,43 @@ pub async fn fs_write(app: AppHandle, path: String, content: String) -> Result<S
 }
 
 #[tauri::command]
-pub async fn fs_delete(app: AppHandle, path: String) -> Result<String, String> {
-    let root = workspace_root(&app)?;
+pub async fn fs_edit(
+    app: AppHandle,
+    ws_state: State<'_, WorkspaceState>,
+    path: String,
+    old_text: String,
+    new_text: String,
+) -> Result<String, String> {
+    if old_text.is_empty() {
+        return Err("old_text cannot be empty.".to_string());
+    }
+    let root = workspace_root(&app, &ws_state)?;
+    let target = resolve_safe_path(&root, &path)?;
+    let current =
+        fs::read_to_string(&target).map_err(|e| format!("Could not read {path}: {e}"))?;
+
+    let matches = current.matches(&old_text).count();
+    if matches == 0 {
+        return Err(format!("old_text was not found in {path}."));
+    }
+    if matches > 1 {
+        return Err(format!(
+            "old_text matched {matches} times in {path}; include more surrounding context so the edit is unique."
+        ));
+    }
+
+    let updated = current.replacen(&old_text, &new_text, 1);
+    fs::write(&target, updated).map_err(|e| format!("Could not write {path}: {e}"))?;
+    Ok(format!("Edited {path}"))
+}
+
+#[tauri::command]
+pub async fn fs_delete(
+    app: AppHandle,
+    ws_state: State<'_, WorkspaceState>,
+    path: String,
+) -> Result<String, String> {
+    let root = workspace_root(&app, &ws_state)?;
     let target = resolve_safe_path(&root, &path)?;
     if !target.exists() {
         return Err(format!("Path does not exist: {path}"));
@@ -574,6 +868,7 @@ pub async fn fs_delete(app: AppHandle, path: String) -> Result<String, String> {
 #[tauri::command]
 pub async fn fs_search(
     app: AppHandle,
+    ws_state: State<'_, WorkspaceState>,
     query: String,
     max_results: Option<usize>,
 ) -> Result<Vec<SearchHit>, String> {
@@ -582,7 +877,7 @@ pub async fn fs_search(
         return Err("Search query cannot be empty.".to_string());
     }
 
-    let root = workspace_root(&app)?;
+    let root = workspace_root(&app, &ws_state)?;
     let limit = max_results.unwrap_or(50).clamp(1, 200);
     let mut files = Vec::new();
     collect_files(&root, &root, &mut files);

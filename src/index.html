@@ -52,6 +52,9 @@ form{padding:8px 16px 12px}
 .box.dragover{border-color:var(--accent);border-style:dashed;background:#353330}
 #done-toast{position:fixed;right:14px;bottom:56px;z-index:99997;padding:8px 13px;border-radius:10px;background:var(--panel);border:1px solid var(--accent);color:var(--ink);font:500 13px/1.3 Figtree,system-ui,sans-serif;box-shadow:0 6px 18px rgba(0,0,0,.4);opacity:0;transform:translateY(6px);transition:opacity .18s,transform .18s;pointer-events:none}
 #done-toast.show{opacity:1;transform:translateY(0)}
+#folder-btn,#trust-btn{font-size:12px;padding:4px 9px;white-space:nowrap;max-width:160px;overflow:hidden;text-overflow:ellipsis}
+#trust-btn.on{border-color:var(--accent);color:var(--accent);background:#3a312c}
+#ram-hint{display:block;font-size:11px;color:var(--muted);margin:-4px 0 6px}
 @media(max-width:700px){#menu{display:block}aside{position:fixed;z-index:5;top:env(safe-area-inset-top,0px);bottom:env(safe-area-inset-bottom,0px);left:0;display:none}aside.open{display:flex}}
 header{flex-wrap:wrap}
 #work{width:42%;min-width:0;display:flex;flex-direction:column;border-left:1px solid var(--line);background:var(--side);padding:10px;gap:8px}
@@ -90,13 +93,17 @@ body.nofiles #work,body.nofiles #show{display:none}
   <label>Accent <input type="color" id="accent" value="#c08a70"></label>
   <label>Plan only <input type="checkbox" id="plan"></label>
   <label>Notify when done <input type="checkbox" id="notify" checked></label>
+  <label>Trust AI (skip prompts) <input type="checkbox" id="trust"></label>
+  <label>Model <select id="model-sel"><option value="qwen3:4b">Fast (qwen3:4b)</option><option value="qwen3.5:9b" selected>Balanced (qwen3.5:9b)</option><option value="qwen3:14b">Strong (qwen3:14b)</option><option value="__custom__">Custom…</option></select></label>
+  <input id="model-custom" placeholder="e.g. qwen2.5-coder:7b" aria-label="Custom model" hidden>
+  <small id="ram-hint"></small>
   <textarea id="custom" rows="3" placeholder="Custom instructions" aria-label="Custom instructions"></textarea></details>
 </aside>
 <main>
   <header>
     <button id="menu" aria-label="Show chats">☰</button>
     <input id="title" aria-label="Chat name">
-    <details class="menu"><summary>⋯</summary><div><button id="pin">Pin</button><button id="export">Copy chat</button><button id="dup">Duplicate</button><button id="del">Delete</button><button id="openwork">Open workspace</button></div></details><button id="show">Workspace</button>
+    <details class="menu"><summary>⋯</summary><div><button id="pin">Pin</button><button id="export">Copy chat</button><button id="dup">Duplicate</button><button id="del">Delete</button><button id="openwork">Open workspace</button></div></details><button type="button" id="folder-btn" title="Open a project folder">Open Folder</button><button type="button" id="trust-btn" title="Toggle skipping safety prompts for commands & deletes">Trust AI: Off</button><button id="show">Workspace</button>
   </header>
   <div id="log"></div>
   <form id="form" class="col">
@@ -112,7 +119,7 @@ body.nofiles #work,body.nofiles #show{display:none}
 <section id="work">
   <div class="bar"><button class="tab on" data-p="view">Preview</button><button class="tab" data-p="edit">Code</button><button class="tab" data-p="term">Terminal</button><button id="expand">Expand</button><button id="close">Close</button></div>
   <div id="view" class="pane on"><div class="bar"><button id="reload">Reload</button><select id="device" aria-label="Screen size"><option value="100%">Desktop</option><option value="768px">Tablet</option><option value="375px">Phone</option></select><details class="menu"><summary>⋯</summary><div><label><input type="checkbox" id="auto" checked> Auto-refresh</label><button id="fix">Fix errors</button></div></details></div><iframe id="frame" sandbox="allow-scripts" title="Preview"></iframe></div>
-  <div id="edit" class="pane"><div class="bar"><select id="files" aria-label="File"></select><details class="menu"><summary>File ▾</summary><div><input id="fname" placeholder="file name" aria-label="File name"><button id="fnew">New</button><button id="fren">Rename</button><button id="fdup">Clone</button><button id="fdel">Delete</button><button id="import">Import</button><button id="copyfile">Copy</button><button id="json">Format JSON</button><button id="starter">Starter page</button><button id="undo">Undo agent edits</button></div></details><details class="menu"><summary>AI ▾</summary><div><button data-ask="Explain">Explain</button><button data-ask="Review for bugs">Review</button><button data-ask="Add helpful comments to">Comment</button><button data-ask="Refactor">Refactor</button><button data-ask="Write and run tests for">Test</button></div></details><input type="file" id="pick" multiple hidden></div>
+  <div id="edit" class="pane"><div class="bar"><select id="files" aria-label="File"></select><details class="menu"><summary>File ▾</summary><div><input id="fname" placeholder="file name" aria-label="File name"><button id="fnew">New</button><button id="fren">Rename</button><button id="fdup">Clone</button><button id="fdel">Delete</button><button id="import">Import</button><button id="copyfile">Copy</button><button id="json">Format JSON</button><button id="starter">Starter page</button><button id="undo">Undo agent edits</button><button id="undo-disk">Undo disk edits</button></div></details><details class="menu"><summary>AI ▾</summary><div><button data-ask="Explain">Explain</button><button data-ask="Review for bugs">Review</button><button data-ask="Add helpful comments to">Comment</button><button data-ask="Refactor">Refactor</button><button data-ask="Write and run tests for">Test</button></div></details><input type="file" id="pick" multiple hidden></div>
   <div class="bar"><input id="find" placeholder="Find, then Enter" aria-label="Find in file"><small id="info"></small></div><textarea id="code" spellcheck="false" aria-label="File contents"></textarea></div>
   <div id="term" class="pane"><pre id="out">Type help for commands.
 </pre><button id="clear">Clear terminal</button><input id="cmd" placeholder="run app.js" aria-label="Command"></div>
@@ -624,6 +631,105 @@ document.addEventListener("keydown", e => {
 document.addEventListener("click", e => document.querySelectorAll(".menu[open]").forEach(m => {
   if (!m.contains(e.target) || (e.target.tagName === "BUTTON" && !/^(Confirm|Cop)/.test(e.target.textContent))) m.open = false;
 }));
+
+// --- Pro features: Trust AI, Model picker + RAM, Open Folder, live terminal, Undo disk edits ---
+function setTrustAi(val){
+  const on = !!val;
+  window.__TRUST_AI__ = on;
+  data.prefs.trustAi = on;
+  save();
+  if ($("trust")) $("trust").checked = on;
+  if ($("trust-btn")) {
+    $("trust-btn").textContent = on ? "Trust AI: On" : "Trust AI: Off";
+    $("trust-btn").classList.toggle("on", on);
+  }
+}
+window.__ON_TRUST_AI_CHANGE__ = setTrustAi;
+setTrustAi(!!data.prefs.trustAi);
+$("trust").onchange = () => setTrustAi($("trust").checked);
+$("trust-btn").onclick = () => setTrustAi(!window.__TRUST_AI__);
+
+function applyModelPref(){
+  const saved = data.prefs.model || "qwen3.5:9b";
+  const presets = ["qwen3:4b", "qwen3.5:9b", "qwen3:14b"];
+  if (presets.includes(saved)) {
+    $("model-sel").value = saved;
+    $("model-custom").hidden = true;
+  } else {
+    $("model-sel").value = "__custom__";
+    $("model-custom").hidden = false;
+    $("model-custom").value = saved;
+  }
+  window.__SELECTED_MODEL__ = saved;
+}
+applyModelPref();
+$("model-sel").onchange = () => {
+  const v = $("model-sel").value;
+  if (v === "__custom__") {
+    $("model-custom").hidden = false;
+    $("model-custom").focus();
+    const customVal = $("model-custom").value.trim();
+    if (customVal) { data.prefs.model = customVal; window.__SELECTED_MODEL__ = customVal; save(); }
+  } else {
+    $("model-custom").hidden = true;
+    data.prefs.model = v;
+    window.__SELECTED_MODEL__ = v;
+    save();
+  }
+};
+$("model-custom").onchange = () => {
+  const v = $("model-custom").value.trim();
+  if (v) { data.prefs.model = v; window.__SELECTED_MODEL__ = v; save(); }
+};
+
+window.__ON_CMD_OUTPUT__ = line => term(line);
+
+$("undo-disk").onclick = async () => {
+  if (controller || !window.codeAgent?.undoDiskEdits) return;
+  const res = await window.codeAgent.undoDiskEdits();
+  term(res.message);
+  showDoneToast(res.message);
+};
+
+function showActiveFolder(path){
+  if (!path) return;
+  const parts = String(path).replace(/\\/g, "/").split("/").filter(Boolean);
+  const shortName = parts.at(-1) || "workspace";
+  $("folder-btn").textContent = shortName;
+  $("folder-btn").title = `Active folder: ${path} (right-click to reset)`;
+}
+$("folder-btn").onclick = async () => {
+  if (!window.__TAURI__?.core?.invoke) return term("Folder picker requires the desktop app.");
+  try {
+    const picked = await window.__TAURI__.core.invoke("pick_project_folder");
+    if (picked) {
+      showActiveFolder(picked);
+      term(`Opened project folder: ${picked}`);
+    }
+  } catch (err) {
+    term(`Could not open folder: ${err}`);
+  }
+};
+$("folder-btn").oncontextmenu = async e => {
+  e.preventDefault();
+  if (!window.__TAURI__?.core?.invoke) return;
+  try {
+    const def = await window.__TAURI__.core.invoke("reset_project_folder");
+    showActiveFolder(def);
+    term(`Reset to default workspace: ${def}`);
+  } catch (err) {
+    term(`Could not reset folder: ${err}`);
+  }
+};
+
+if (window.__TAURI__?.core?.invoke) {
+  window.__TAURI__.core.invoke("get_project_folder").then(showActiveFolder).catch(() => {});
+  window.__TAURI__.core.invoke("get_system_info").then(info => {
+    if (info?.ram_gb > 0 && $("ram-hint")) {
+      $("ram-hint").textContent = `Detected RAM: ${info.ram_gb} GB`;
+    }
+  }).catch(() => {});
+}
 
 chat() ? open(data.current) : newChat();
 $("send").disabled = true;

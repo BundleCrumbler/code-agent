@@ -7,6 +7,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
 use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_updater::{Update, UpdaterExt};
@@ -89,6 +90,13 @@ impl AppState {
         }
     }
 
+    fn has_pending_update(&self) -> bool {
+        self.pending_update
+            .lock()
+            .map(|g| g.is_some())
+            .unwrap_or(false)
+    }
+
     fn install_pending_update_once(&self) {
         if self
             .installing_update
@@ -115,8 +123,12 @@ pub struct ChatReply {
 }
 
 #[tauri::command]
-async fn setup(app: AppHandle, state: State<'_, AppState>) -> Result<SetupInfo, String> {
-    state.engine.ensure_ready(&app).await
+async fn setup(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    model: Option<String>,
+) -> Result<SetupInfo, String> {
+    state.engine.ensure_ready(&app, model).await
 }
 
 #[tauri::command]
@@ -142,11 +154,22 @@ async fn chat(
     messages: Vec<Value>,
     tools: Option<Vec<Value>>,
     think: Option<bool>,
+    model: Option<String>,
     options: Option<Value>,
 ) -> Result<ChatReply, String> {
+    let requested_model = model
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
+
     let info = match state.engine.current_info() {
-        Some(existing) => existing,
-        None => state.engine.ensure_ready(&app).await?,
+        Some(existing)
+            if requested_model.is_none() || requested_model.as_deref() == Some(existing.model.as_str()) =>
+        {
+            existing
+        }
+        _ => state.engine.ensure_ready(&app, requested_model).await?,
     };
 
     let cancel = CancelHandle::new();
@@ -228,7 +251,6 @@ async fn chat(
 
         line_buf.push_str(&String::from_utf8_lossy(&chunk));
 
-        // Emit every completed NDJSON token immediately with zero batching/debouncing
         while let Some(newline_pos) = line_buf.find('\n') {
             let line = line_buf[..newline_pos].trim().to_string();
             line_buf.drain(..=newline_pos);
@@ -273,7 +295,6 @@ async fn chat(
         }
     }
 
-    // Flush any trailing line without a terminating newline
     let tail = line_buf.trim();
     if !tail.is_empty() {
         if let Ok(parsed) = serde_json::from_str::<Value>(tail) {
@@ -322,17 +343,23 @@ fn has_configured_updater_pubkey(app: &AppHandle) -> bool {
     !raw.is_empty() && raw != PLACEHOLDER_PUBKEY
 }
 
-async fn check_and_download_update(app: AppHandle) {
-    if !has_configured_updater_pubkey(&app) {
+async fn check_and_download_update_once(app: &AppHandle) -> bool {
+    if let Some(state) = app.try_state::<AppState>() {
+        if state.has_pending_update() {
+            return true;
+        }
+    }
+
+    if !has_configured_updater_pubkey(app) {
         eprintln!("[updater] Skipping update check: pubkey placeholder is not configured yet.");
-        return;
+        return false;
     }
 
     let updater = match app.updater() {
         Ok(u) => u,
         Err(e) => {
             eprintln!("[updater] Could not initialize updater: {e}");
-            return;
+            return false;
         }
     };
 
@@ -353,16 +380,30 @@ async fn check_and_download_update(app: AppHandle) {
                         "update_status",
                         "Update downloaded — it will install when you close the app.",
                     );
+                    true
                 }
                 Err(e) => {
                     eprintln!("[updater] Background download failed: {e}");
+                    false
                 }
             }
         }
-        Ok(None) => {}
+        Ok(None) => false,
         Err(e) => {
             eprintln!("[updater] Update check failed: {e}");
+            false
         }
+    }
+}
+
+#[cfg(not(debug_assertions))]
+async fn update_check_loop(app: AppHandle) {
+    loop {
+        if check_and_download_update_once(&app).await {
+            // Update is downloaded and queued for install on exit; stop polling
+            break;
+        }
+        tokio::time::sleep(Duration::from_secs(2 * 60 * 60)).await;
     }
 }
 
@@ -373,11 +414,12 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_notification::init())
         .manage(AppState::new())
+        .manage(tools::WorkspaceState::new())
         .setup(|app| {
             #[cfg(not(debug_assertions))]
             {
                 let handle = app.handle().clone();
-                tauri::async_runtime::spawn(check_and_download_update(handle));
+                tauri::async_runtime::spawn(update_check_loop(handle));
             }
             #[cfg(debug_assertions)]
             {
@@ -390,11 +432,16 @@ pub fn run() {
             chat,
             stop,
             notify_done,
+            tools::pick_project_folder,
+            tools::get_project_folder,
+            tools::reset_project_folder,
+            tools::get_system_info,
             tools::check_toolchains,
             tools::run_command,
             tools::run_file,
             tools::fs_list,
             tools::fs_read,
+            tools::fs_edit,
             tools::fs_write,
             tools::fs_delete,
             tools::fs_search,

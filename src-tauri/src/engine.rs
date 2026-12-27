@@ -82,15 +82,26 @@ impl Engine {
         let _ = app.emit("setup-status", msg.into());
     }
 
-    pub async fn ensure_ready(&self, app: &AppHandle) -> Result<SetupInfo, String> {
+    pub async fn ensure_ready(
+        &self,
+        app: &AppHandle,
+        model_override: Option<String>,
+    ) -> Result<SetupInfo, String> {
         let _setup_guard = self.setup_lock.lock().await;
 
-        let model = self
-            .inner
-            .lock()
-            .map_err(|_| "Engine state lock poisoned".to_string())?
-            .model
-            .clone();
+        let model = {
+            let mut guard = self
+                .inner
+                .lock()
+                .map_err(|_| "Engine state lock poisoned".to_string())?;
+            if let Some(m) = model_override
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+            {
+                guard.model = m;
+            }
+            guard.model.clone()
+        };
 
         Self::emit_status(app, "Checking local AI engine...");
 
@@ -129,7 +140,7 @@ impl Engine {
                 .await
                 .map_err(|e| {
                     let msg = format!("Setup problem: {e}. Click to retry.");
-                    Self::emit_status(app, &msg);
+                    Self::emit_status(app, msg.clone());
                     msg
                 })?;
 
@@ -145,12 +156,13 @@ impl Engine {
         // 3. Ensure requested model is present locally
         self.ensure_model(app, &base_url, &model).await.map_err(|e| {
             let msg = format!("Setup problem: {e}. Click to retry.");
-            Self::emit_status(app, &msg);
+            Self::emit_status(app, msg.clone());
             msg
         })?;
 
         if let Ok(mut guard) = self.inner.lock() {
             guard.base_url = Some(base_url.clone());
+            guard.model = model.clone();
         }
 
         Self::emit_status(app, "Ready");
@@ -266,7 +278,6 @@ impl Engine {
             .map_err(|e| format!("Setup problem: Disk flush failed ({e})"))?;
         drop(file);
 
-        // Verify SHA256
         Self::emit_status(app, "Verifying AI engine checksum...");
         let actual_hash = hex::encode(hasher.finalize());
         if !actual_hash.eq_ignore_ascii_case(OLLAMA_ZIP_SHA256) {
@@ -276,13 +287,13 @@ impl Engine {
             ));
         }
 
-        // Extract using Windows System32\tar.exe
         Self::emit_status(app, "Unpacking AI engine...");
         let zip_clone = zip_path.clone();
         let dir_clone = install_dir.to_path_buf();
-        let tar_status = tokio::task::spawn_blocking(move || extract_with_system_tar(&zip_clone, &dir_clone))
-            .await
-            .map_err(|e| format!("Setup problem: Extract task failed ({e})"))??;
+        let tar_status =
+            tokio::task::spawn_blocking(move || extract_with_system_tar(&zip_clone, &dir_clone))
+                .await
+                .map_err(|e| format!("Setup problem: Extract task failed ({e})"))??;
 
         let _ = tokio::fs::remove_file(&zip_path).await;
 
@@ -303,7 +314,6 @@ impl Engine {
             .lock()
             .map_err(|_| "Engine state lock poisoned".to_string())?;
 
-        // Kill any stale managed child we still own
         if let Some(mut old) = guard.child.take() {
             let _ = old.kill();
             let _ = old.wait();
@@ -431,7 +441,7 @@ async fn confirm_first_time_setup(app: &AppHandle) -> bool {
     let (tx, rx) = tokio::sync::oneshot::channel();
     app.dialog()
         .message(CONFIRM_TEXT)
-        .title("Code Agent Setup")
+        .title("Code Helper Setup")
         .kind(MessageDialogKind::Info)
         .buttons(MessageDialogButtons::OkCancelCustom(
             "Download".to_string(),
@@ -457,9 +467,9 @@ fn extract_with_system_tar(zip_path: &Path, dest_dir: &Path) -> Result<bool, Str
         .arg(zip_path)
         .arg("-C")
         .arg(dest_dir)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
 
     #[cfg(target_os = "windows")]
     {

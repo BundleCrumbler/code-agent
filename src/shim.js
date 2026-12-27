@@ -88,7 +88,7 @@
   async function startSetup() {
     if (setupPromise) return setupPromise;
     updateBanner("Checking local AI engine...");
-    setupPromise = invoke("setup").catch((err) => {
+    setupPromise = invoke("setup", { model: window.__SELECTED_MODEL__ || null }).catch((err) => {
       const msg = typeof err === "string" ? err : err?.message || String(err);
       updateBanner(msg.startsWith("Setup problem") ? msg : `Setup problem: ${msg}`);
       setupPromise = null;
@@ -136,6 +136,11 @@
   if (window.__TAURI__?.event?.listen) {
     listen("setup-status", (event) => updateBanner(event.payload));
     listen("update_status", (event) => showUpdateToast(event.payload));
+    listen("cmd_output", (event) => {
+      if (typeof window.__ON_CMD_OUTPUT__ === "function" && event?.payload != null) {
+        window.__ON_CMD_OUTPUT__(String(event.payload));
+      }
+    });
   }
 
   // --- Feature 1: Auto-toggle thinking (`think: true/false`) per prompt ---
@@ -165,6 +170,149 @@
     return text.length >= 220 || (toolCount > 0 && text.length >= 120);
   }
 
+  // --- Safety confirmation modal (Allow once / Trust AI / Deny) ---
+  const RISKY_TOOLS = new Set(["workspace_delete", "run_command", "run_file"]);
+
+  function askPermission(toolName, detail) {
+    if (window.__TRUST_AI__) return Promise.resolve("allow");
+    return new Promise((resolve) => {
+      const overlay = document.createElement("div");
+      overlay.style.cssText = [
+        "position:fixed",
+        "inset:0",
+        "z-index:100000",
+        "background:rgba(0,0,0,0.62)",
+        "display:flex",
+        "align-items:center",
+        "justify-content:center",
+        "padding:16px",
+      ].join(";");
+
+      const card = document.createElement("div");
+      card.style.cssText = [
+        "width:min(460px,94vw)",
+        "background:#262624",
+        "border:1px solid #42413d",
+        "border-top:3px solid #c08a70",
+        "border-radius:14px",
+        "padding:18px 20px",
+        "color:#e8e6df",
+        "font:14px/1.5 system-ui,-apple-system,sans-serif",
+        "box-shadow:0 16px 40px rgba(0,0,0,0.55)",
+      ].join(";");
+
+      const title = document.createElement("div");
+      title.textContent = `Allow ${toolName}?`;
+      title.style.cssText = "font-size:16px;font-weight:600;color:#c08a70;margin-bottom:8px;";
+
+      const pre = document.createElement("pre");
+      pre.textContent = String(detail || "(no arguments)");
+      pre.style.cssText = [
+        "background:#1f1e1d",
+        "border:1px solid #42413d",
+        "border-radius:8px",
+        "padding:10px",
+        "margin:0 0 14px",
+        "max-height:180px",
+        "overflow:auto",
+        "white-space:pre-wrap",
+        "overflow-wrap:anywhere",
+        "font:12.5px/1.4 ui-monospace,monospace",
+        "color:#e8e6df",
+      ].join(";");
+
+      const row = document.createElement("div");
+      row.style.cssText = "display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end;";
+
+      const makeBtn = (label, style, val) => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.textContent = label;
+        b.style.cssText = style;
+        b.onclick = () => {
+          overlay.remove();
+          resolve(val);
+        };
+        return b;
+      };
+
+      const baseBtn = "border-radius:9px;padding:7px 12px;font:500 13px/1 system-ui,sans-serif;cursor:pointer;";
+      row.appendChild(
+        makeBtn(
+          "Deny",
+          baseBtn + "background:#30302e;border:1px solid #42413d;color:#e8e6df;",
+          "deny"
+        )
+      );
+      row.appendChild(
+        makeBtn(
+          "Trust AI (skip prompts)",
+          baseBtn + "background:#30302e;border:1px solid #c08a70;color:#c08a70;",
+          "trust"
+        )
+      );
+      row.appendChild(
+        makeBtn(
+          "Allow once",
+          baseBtn + "background:#c08a70;border:1px solid #c08a70;color:#1f1e1d;",
+          "allow"
+        )
+      );
+
+      card.append(title, pre, row);
+      overlay.appendChild(card);
+      document.body.appendChild(overlay);
+    });
+  }
+
+  // --- Per-turn disk checkpoints for Undo disk edits ---
+  let currentTurnBackups = new Map();
+
+  async function checkpointDiskFile(relPath) {
+    const p = String(relPath || "").trim();
+    if (!p || currentTurnBackups.has(p)) return;
+    try {
+      const existing = await invoke("fs_read", { path: p });
+      currentTurnBackups.set(p, { existed: true, content: existing });
+    } catch {
+      currentTurnBackups.set(p, { existed: false, content: "" });
+    }
+  }
+
+  function commitTurnBackups() {
+    if (currentTurnBackups.size > 0) {
+      window.__LAST_DISK_SNAPSHOT__ = Object.fromEntries(currentTurnBackups.entries());
+    }
+  }
+
+  async function undoDiskEdits() {
+    const snap = window.__LAST_DISK_SNAPSHOT__;
+    if (!snap || typeof snap !== "object") {
+      return { restored: 0, removed: 0, message: "No disk edits from the last turn to undo." };
+    }
+    let restored = 0;
+    let removed = 0;
+    for (const [path, entry] of Object.entries(snap)) {
+      try {
+        if (entry.existed) {
+          await invoke("fs_write", { path, content: entry.content });
+          restored++;
+        } else {
+          await invoke("fs_delete", { path });
+          removed++;
+        }
+      } catch {
+        // Continue restoring remaining files
+      }
+    }
+    window.__LAST_DISK_SNAPSHOT__ = null;
+    return {
+      restored,
+      removed,
+      message: `Undid disk edits: ${restored} restored, ${removed} removed.`,
+    };
+  }
+
   // --- Native multi-language workspace tools (wired to src-tauri/src/tools.rs) ---
   function buildNativeTools() {
     if (!window.__TAURI__?.core?.invoke) return [];
@@ -191,11 +339,18 @@
           },
           required: ["command"],
         },
-        execute: async (input) =>
-          invoke("run_command", {
+        execute: async (input) => {
+          const decision = await askPermission("run_command", input.command);
+          if (decision === "deny") return "Denied by user. Ask the user or choose a safer alternative.";
+          if (decision === "trust") {
+            window.__TRUST_AI__ = true;
+            window.__ON_TRUST_AI_CHANGE__?.(true);
+          }
+          return invoke("run_command", {
             command: input.command,
             timeoutSecs: input.timeout_secs ?? null,
-          }),
+          });
+        },
       },
       {
         name: "run_file",
@@ -210,12 +365,20 @@
           },
           required: ["path"],
         },
-        execute: async (input) =>
-          invoke("run_file", {
+        execute: async (input) => {
+          const decision = await askPermission("run_file", `Run ${input.path}${input.content != null ? " (writing new content first)" : ""}`);
+          if (decision === "deny") return "Denied by user. Ask the user or choose a safer alternative.";
+          if (decision === "trust") {
+            window.__TRUST_AI__ = true;
+            window.__ON_TRUST_AI_CHANGE__?.(true);
+          }
+          if (input.content != null) await checkpointDiskFile(input.path);
+          return invoke("run_file", {
             path: input.path,
             content: input.content ?? null,
             timeoutSecs: input.timeout_secs ?? null,
-          }),
+          });
+        },
       },
       {
         name: "workspace_list",
@@ -248,8 +411,28 @@
           properties: { path: str, content: str },
           required: ["path", "content"],
         },
-        execute: async (input) =>
-          invoke("fs_write", { path: input.path, content: input.content }),
+        execute: async (input) => {
+          await checkpointDiskFile(input.path);
+          return invoke("fs_write", { path: input.path, content: input.content });
+        },
+      },
+      {
+        name: "workspace_edit",
+        description:
+          "Surgically replace an exact unique snippet inside a disk workspace file (fails clearly if old_text is missing or ambiguous).",
+        inputSchema: {
+          type: "object",
+          properties: { path: str, old_text: str, new_text: str },
+          required: ["path", "old_text", "new_text"],
+        },
+        execute: async (input) => {
+          await checkpointDiskFile(input.path);
+          return invoke("fs_edit", {
+            path: input.path,
+            oldText: input.old_text,
+            newText: input.new_text,
+          });
+        },
       },
       {
         name: "workspace_delete",
@@ -260,7 +443,16 @@
           properties: { path: str },
           required: ["path"],
         },
-        execute: async (input) => invoke("fs_delete", { path: input.path }),
+        execute: async (input) => {
+          const decision = await askPermission("workspace_delete", `Delete ${input.path}`);
+          if (decision === "deny") return "Denied by user. Ask the user or choose a safer alternative.";
+          if (decision === "trust") {
+            window.__TRUST_AI__ = true;
+            window.__ON_TRUST_AI_CHANGE__?.(true);
+          }
+          await checkpointDiskFile(input.path);
+          return invoke("fs_delete", { path: input.path });
+        },
       },
       {
         name: "workspace_search",
@@ -283,7 +475,7 @@
   const MULTILANG_SYSTEM_NOTE = [
     "Multi-language native workspace tools are available in addition to the browser-preview tools:",
     "- Use `list_files`, `read_file`, `write_file`, `edit_file`, `run_js`, and `check_preview` for browser HTML/CSS/JS web apps.",
-    "- Use `workspace_list`, `workspace_read`, `workspace_write`, `workspace_delete`, `workspace_search`, `run_file`, and `run_command` to write, compile, and run Python, Java, Rust, C, C++, C#, Go, JS (Node), PowerShell, or shell projects on disk.",
+    "- Use `workspace_list`, `workspace_read`, `workspace_write`, `workspace_edit`, `workspace_delete`, `workspace_search`, `run_file`, and `run_command` to write, compile, and run Python, Java, Rust, C, C++, C#, Go, JS (Node), PowerShell, or shell projects on disk.",
     "- Call `check_toolchains` first if you are unsure which compilers or runtimes are installed locally.",
   ].join("\n");
 
@@ -455,6 +647,7 @@
     await startSetup();
 
     const { signal = null, tools = [], onText = null, onThinking = null, options = {} } = opts;
+    currentTurnBackups = new Map();
 
     // Combine host browser-sandbox tools + native multi-language tools (when not in Plan Only mode)
     const toolArray = Array.isArray(tools) ? [...tools] : [];
@@ -552,6 +745,7 @@
           messages: windowedMessages,
           tools: ollamaTools,
           think,
+          model: window.__SELECTED_MODEL__ || null,
           options: { num_ctx: 8192, ...options },
         });
 
@@ -633,6 +827,7 @@
       }
       throw err;
     } finally {
+      commitTurnBackups();
       unlistenChunk();
       unlistenThinking();
       if (signal) signal.removeEventListener("abort", onAbort);
@@ -673,6 +868,7 @@
     setup: startSetup,
     stop: stopChat,
     notify: notifyDone,
+    undoDiskEdits,
     shouldThink,
     localSample,
   };
