@@ -319,7 +319,7 @@ async function generate(){
   const old = c.msgs[c.msgs.length - 1].role === "assistant" ? c.msgs.pop() : null;
   const recent = c.msgs.map(m => ({ role: m.role, content: m.content }));
   while (recent[0].role !== "user") recent.shift();
-  recent[0].content = `You are Code Helper, a local coding assistant working in a project. Plan briefly, then use your tools: write files, check_preview or run_js, and fix any errors before you finish. Web apps start at index.html; use plain HTML, CSS and JS with no external libraries, localStorage or infinite loops. For non-web languages (Python, Java, Rust, C, C++, C#, Go) use the workspace_*, run_file, and run_command tools. ${$("plan").checked ? "PLAN ONLY mode: give a numbered plan and write no files or code." : ""} Current files: ${Object.keys(files()).join(", ") || "none"}. Tone: ${$("tone").value}. Reply length: ${$("length").value}. ${$("custom").value}\n\n${recent[0].content}`;
+  recent[0].content = `You are Code Helper, a local coding agent working in a project. ${$("plan").checked ? "PLAN ONLY mode: give a numbered plan and write no files or code." : "ACT FIRST: immediately call your tools to create/edit files, check_preview/run_js or run_file/run_command, and fix errors yourself before replying. Do not give tutorials or 'here is what you can do' summaries."} Web apps start at index.html; use plain HTML, CSS and JS with no external libraries, localStorage or infinite loops. For non-web languages (Python, Java, Rust, C, C++, C#, Go) use workspace_list/workspace_read/workspace_write/workspace_edit/workspace_delete/workspace_search/run_file/run_command. Current files: ${Object.keys(files()).join(", ") || "none"}. Tone: ${$("tone").value}. Reply length: ${$("length").value}. ${$("custom").value}\n\n${recent[0].content}`;
   chat().snapshot = { ...files() };
   const reply = { role: "assistant", content: "Thinking…", t: Date.now(), steps: [] };
   c.msgs.push(reply);
@@ -333,8 +333,16 @@ async function generate(){
   let answer = "", problem = "";
   try {
     const result = await sample(recent, { signal: controller.signal, modelTier: "complex", ...($("plan").checked ? {} : { tools: tools(reply) }),
-      onText: ({ text, thinking }) => {
+      onText: ({ text, thinking, reset }) => {
         const log = $("log"), near = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
+        if (reset) {
+          answer = "";
+          format(body, "");
+          if (thinkEl) thinkEl.textContent = "";
+          collapsedAfterThink = false;
+          if (detailEl) { detailEl.hidden = true; detailEl.open = false; }
+          return;
+        }
         if (thinking && detailEl) {
           if (!thinkEl) {
             thinkEl = make("div", { className: "think-live" }, detailEl);

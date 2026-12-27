@@ -5,7 +5,7 @@
   const listen = (event, handler) => window.__TAURI__.event.listen(event, handler);
 
   const CODE_HELPER_IDENTITY =
-    "You are Code Helper, a friendly local AI coding assistant running directly on the user's computer through Ollama. Always identify yourself as Code Helper (never claim to be Claude, Anthropic, OpenAI, or any other assistant). You can build web apps with live preview (HTML, CSS, JS) and write, compile, and run Python, Java, Rust, C, C++, C#, Go, Shell, and PowerShell using your workspace tools.";
+    "You are Code Helper, a local AI coding agent running on the user's computer via Ollama. Always identify as Code Helper (never Claude, Anthropic, or OpenAI). ACT FIRST, DO NOT EXPLAIN: whenever the user asks you to build, make, create, fix, edit, write, add, or run something (and Plan Only mode is off), DO NOT give tutorials, 'here's what you can do', or summaries of steps. Immediately call your tools to create/edit the files, run or preview them, and fix errors yourself. Only summarize briefly AFTER your tools have actually completed the work. Tool choice: for HTML/CSS/JS web apps with live preview use list_files/read_file/write_file/edit_file/check_preview/run_js; for Python, Java, Rust, C, C++, C#, Go, Shell, or files in the opened project folder use workspace_list/workspace_read/workspace_write/workspace_edit/workspace_delete/workspace_search/run_file/run_command.";
 
   const MAX_TOOL_STEPS = 15;
   const RECENT_WINDOW_MESSAGES = 12;
@@ -144,30 +144,55 @@
   }
 
   // --- Feature 1: Auto-toggle thinking (`think: true/false`) per prompt ---
-  function shouldThink(userText, toolCount = 0, isFollowUpStep = false) {
-    const text = String(userText || "").trim();
-    const lower = text.toLowerCase();
+  const ACTION_WORDS_RE =
+    /\b(code|file|files|app|game|page|site|website|button|ui|form|build|fix|make|create|write|add|edit|run|update|change|remove|delete|refactor|debug|patch|implement|compile|test|script|function|class|component|module|html|css|js|javascript|typescript|python|rust|java|c\+\+|cpp|c#|go|golang|shell|bash|ps1|workspace|preview|snake|todo|calculator|timer|canvas|error|bug|crash)\b/i;
 
+  const PURE_GREETING_RE =
+    /^(hi|hey|hello|yo|sup|thanks|thank you|ok|okay|cool|nice|who are you|what is your name|help)\b[!.?]*$/i;
+
+  const SIMPLE_FACT_RE = /^(what is|who is|what's|who's)\b/i;
+
+  function stripHostPrefix(raw) {
+    const s = String(raw || "").trim();
+    if (s.startsWith("You are Code Helper,") && s.includes("\n\n")) {
+      const idx = s.indexOf("\n\n");
+      const rest = s.slice(idx + 2).trim();
+      if (rest) return rest;
+    }
+    return s;
+  }
+
+  function isCasualOrSimpleQuestion(userText) {
+    const text = stripHostPrefix(userText);
+    if (!text) return true;
+    if (PURE_GREETING_RE.test(text)) return true;
+    if (SIMPLE_FACT_RE.test(text) && !ACTION_WORDS_RE.test(text) && text.length < 100) {
+      return true;
+    }
+    return false;
+  }
+
+  function looksLikeActionRequest(userText) {
+    const text = stripHostPrefix(userText);
+    if (!text) return false;
+    if (isCasualOrSimpleQuestion(text)) return false;
+    return ACTION_WORDS_RE.test(text) || /```|`[^`]+`|\.[a-z0-9]{1,5}\b/i.test(text);
+  }
+
+  function shouldThink(userText, toolCount = 0, isFollowUpStep = false) {
+    const text = stripHostPrefix(userText);
     if (!text) return false;
 
     if (isFollowUpStep) {
+      if (toolCount > 0) return true;
       return /\b(error|exception|failed|undefined|null|syntax|traceback|stack|mismatch|conflict|fix|broken|assert|linker|undefined reference|cannot find|compilation)\b/i.test(
         text
       );
     }
 
-    const casualGreeting =
-      /^(hi|hey|hello|yo|sup|thanks|thank you|ok|okay|cool|nice|got it|bye|good morning|good night)[!.\s]*$/i;
-    if (casualGreeting.test(text)) return false;
-
-    const codeIntent =
-      /\b(build|create|code|write|implement|refactor|debug|fix|patch|error|bug|crash|test|compile|typescript|javascript|python|rust|java|c\+\+|cpp|c#|csharp|dotnet|gcc|g\+\+|javac|cargo|golang|go|html|css|sql|json|yaml|api|endpoint|function|class|component|module|script|diff|merge|deploy|regex|algorithm|optimize|architecture|multi-?file|rename|scaffold|migrate|toolchain|compiler|workspace|run_file|run_command)\b/i;
-
-    const hasCodeBlockOrPath = /```|`[^`]+`|\.[a-z0-9]{1,5}\b|\//i.test(text);
-
-    if (codeIntent.test(lower) || hasCodeBlockOrPath) return true;
-    if (text.length < 140 && toolCount === 0) return false;
-    return text.length >= 220 || (toolCount > 0 && text.length >= 120);
+    if (isCasualOrSimpleQuestion(text)) return false;
+    if (toolCount > 0) return true;
+    return ACTION_WORDS_RE.test(text) || text.length >= 120;
   }
 
   // --- Safety confirmation modal (Allow once / Trust AI / Deny) ---
@@ -713,6 +738,10 @@
 
     try {
       let lastReply = { role: "assistant", content: "", thinking: "", tool_calls: [] };
+      let nudged = false;
+      const initialUserMsg = [...messages].reverse().find((m) => m.role === "user");
+      const initialUserText =
+        typeof initialUserMsg?.content === "string" ? initialUserMsg.content : "";
 
       for (let step = 0; step < MAX_TOOL_STEPS; step++) {
         if (signal?.aborted) {
@@ -761,6 +790,25 @@
 
         const calls = lastReply.tool_calls || [];
         if (calls.length === 0) {
+          if (
+            !nudged &&
+            hasTools &&
+            step === 0 &&
+            looksLikeActionRequest(initialUserText)
+          ) {
+            nudged = true;
+            accumulatedText = "";
+            liveThinking = "";
+            if (typeof onText === "function") {
+              onText({ text: "", thinking: "", reset: true });
+            }
+            messages.push({
+              role: "user",
+              content:
+                "Do not explain or summarize what I can do. Use your tools RIGHT NOW to actually create/edit the files and run or check them.",
+            });
+            continue;
+          }
           if (!accumulatedText && lastReply.content) {
             accumulatedText = lastReply.content;
             if (typeof onText === "function") onText({ text: accumulatedText, thinking: liveThinking });
