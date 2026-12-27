@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Code Agent</title>
-<meta name="claude:search" content="A dark-themed AI coding agent. Describe an app and it writes files, runs JavaScript, checks a live preview and fixes errors in steps, with saved chats, a code editor and a simple terminal.">
+<meta name="description" content="A dark-themed AI coding agent. Describe an app and it writes files, runs JavaScript, checks a live preview and fixes errors in steps, with saved chats, a code editor and a simple terminal.">
 <link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500&family=Newsreader:opsz,wght@6..72,400&display=swap" rel="stylesheet">
 <style>
 :root{--bg:#262624;--side:#1f1e1d;--panel:#30302e;--ink:#e8e6df;--muted:#a19e95;--line:#42413d;--accent:#c08a70;--size:16px;color-scheme:dark;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);background:var(--bg)}
@@ -312,7 +312,7 @@ async function generate(){
   const old = c.msgs[c.msgs.length - 1].role === "assistant" ? c.msgs.pop() : null;
   const recent = c.msgs.map(m => ({ role: m.role, content: m.content }));
   while (recent[0].role !== "user") recent.shift();
-  recent[0].content = `You are a coding agent working in a small in-browser project. Plan briefly, then use your tools: write files, check_preview or run_js, and fix any errors before you finish. Web apps start at index.html; use plain HTML, CSS and JS with no external libraries, localStorage or infinite loops. For non-web languages (Python, Java, Rust, C, C++, C#, Go) use the workspace_*, run_file, and run_command tools. ${$("plan").checked ? "PLAN ONLY mode: give a numbered plan and write no files or code." : ""} Current files: ${Object.keys(files()).join(", ") || "none"}. Tone: ${$("tone").value}. Reply length: ${$("length").value}. ${$("custom").value}\n\n${recent[0].content}`;
+  recent[0].content = `You are Code Helper, a local coding assistant working in a project. Plan briefly, then use your tools: write files, check_preview or run_js, and fix any errors before you finish. Web apps start at index.html; use plain HTML, CSS and JS with no external libraries, localStorage or infinite loops. For non-web languages (Python, Java, Rust, C, C++, C#, Go) use the workspace_*, run_file, and run_command tools. ${$("plan").checked ? "PLAN ONLY mode: give a numbered plan and write no files or code." : ""} Current files: ${Object.keys(files()).join(", ") || "none"}. Tone: ${$("tone").value}. Reply length: ${$("length").value}. ${$("custom").value}\n\n${recent[0].content}`;
   chat().snapshot = { ...files() };
   const reply = { role: "assistant", content: "Thinking…", t: Date.now(), steps: [] };
   c.msgs.push(reply);
@@ -628,9 +628,9 @@ document.addEventListener("click", e => document.querySelectorAll(".menu[open]")
 chat() ? open(data.current) : newChat();
 $("send").disabled = true;
 (async () => {
-  sample = window.claude ? await window.claude.use("sample") : null;
+  sample = window.codeHelper ? await window.codeHelper.use("sample") : null;
   if (sample) { $("send").disabled = false; if (!controller) render(); }
-  else make("p", { className: "note", textContent: "AI replies aren’t available in this view. Open the artifact on claude.ai." }, $("log"));
+  else make("p", { className: "note", textContent: "Local AI isn't connected in this view." }, $("log"));
 })();
 </script>
 </body>

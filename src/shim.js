@@ -4,6 +4,9 @@
   const invoke = (cmd, args) => window.__TAURI__.core.invoke(cmd, args);
   const listen = (event, handler) => window.__TAURI__.event.listen(event, handler);
 
+  const CODE_HELPER_IDENTITY =
+    "You are Code Helper, a friendly local AI coding assistant running directly on the user's computer through Ollama. Always identify yourself as Code Helper (never claim to be Claude, Anthropic, OpenAI, or any other assistant). You can build web apps with live preview (HTML, CSS, JS) and write, compile, and run Python, Java, Rust, C, C++, C#, Go, Shell, and PowerShell using your workspace tools.";
+
   const MAX_TOOL_STEPS = 15;
   const RECENT_WINDOW_MESSAGES = 12;
   const MAX_SUMMARY_CHARS = 2400;
@@ -401,7 +404,7 @@
     if (fileTreeText) extras.push(fileTreeText);
     if (summary) extras.push(`Rolling conversation summary:\n${summary}`);
 
-    const combinedSystem = [baseSystemContent, ...extras]
+    const combinedSystem = [CODE_HELPER_IDENTITY, baseSystemContent, ...extras]
       .filter(Boolean)
       .join("\n\n");
 
@@ -636,8 +639,8 @@
     }
   }
 
-  window.claude = window.claude || {};
-  window.claude.use = async () => localSample;
+  window.codeHelper = window.codeHelper || {};
+  window.codeHelper.use = async () => localSample;
   async function notifyDone(title, body) {
     const t = String(title || "Code Agent");
     const b = String(body || "I have finished the work.");
