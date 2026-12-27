@@ -94,9 +94,45 @@
     return setupPromise;
   }
 
-  // Subscribe to backend setup-status events immediately
+  let updateToastEl = null;
+  function showUpdateToast(text) {
+    const msg = String(text || "").trim();
+    if (!msg) return;
+    if (!updateToastEl) {
+      const el = document.createElement("div");
+      el.id = "ca-update-toast";
+      el.style.cssText = [
+        "position:fixed",
+        "right:14px",
+        "bottom:14px",
+        "z-index:99998",
+        "padding:8px 12px",
+        "border-radius:10px",
+        "background:#30302e",
+        "border:1px solid #42413d",
+        "color:#e8e6df",
+        "font:500 12px/1.35 system-ui,-apple-system,sans-serif",
+        "box-shadow:0 6px 18px rgba(0,0,0,0.4)",
+        "max-width:min(360px,88vw)",
+        "pointer-events:none",
+      ].join(";");
+      if (document.body) {
+        document.body.appendChild(el);
+      } else {
+        document.addEventListener("DOMContentLoaded", () => {
+          if (!el.parentNode) document.body.appendChild(el);
+        });
+      }
+      updateToastEl = el;
+    }
+    updateToastEl.textContent = msg;
+    updateToastEl.style.display = "block";
+  }
+
+  // Subscribe to backend setup-status & update_status events immediately
   if (window.__TAURI__?.event?.listen) {
     listen("setup-status", (event) => updateBanner(event.payload));
+    listen("update_status", (event) => showUpdateToast(event.payload));
   }
 
   // --- Feature 1: Auto-toggle thinking (`think: true/false`) per prompt ---
@@ -415,7 +451,7 @@
   async function localSample(inputMessages = [], opts = {}) {
     await startSetup();
 
-    const { signal = null, tools = [], onText = null, options = {} } = opts;
+    const { signal = null, tools = [], onText = null, onThinking = null, options = {} } = opts;
 
     // Combine host browser-sandbox tools + native multi-language tools (when not in Plan Only mode)
     const toolArray = Array.isArray(tools) ? [...tools] : [];
@@ -443,6 +479,7 @@
     let messages = normalizeMessages(inputMessages);
 
     let accumulatedText = "";
+    let liveThinking = "";
     const onAbort = () => {
       stopChat();
     };
@@ -455,12 +492,25 @@
       signal.addEventListener("abort", onAbort, { once: true });
     }
 
-    const unlistenChunk = await listen("chat-chunk", (event) => {
+    const unlistenChunk = await listen("chunk", (event) => {
       const delta = event?.payload?.content;
       if (delta) {
         accumulatedText += delta;
         if (typeof onText === "function") {
-          onText({ text: accumulatedText });
+          onText({ text: accumulatedText, thinking: liveThinking });
+        }
+      }
+    });
+
+    const unlistenThinking = await listen("thinking_chunk", (event) => {
+      const delta = event?.payload?.content;
+      if (delta) {
+        liveThinking += delta;
+        if (typeof onThinking === "function") {
+          onThinking({ thinking: liveThinking });
+        }
+        if (typeof onText === "function") {
+          onText({ text: accumulatedText, thinking: liveThinking });
         }
       }
     });
@@ -516,7 +566,7 @@
         if (calls.length === 0) {
           if (!accumulatedText && lastReply.content) {
             accumulatedText = lastReply.content;
-            if (typeof onText === "function") onText({ text: accumulatedText });
+            if (typeof onText === "function") onText({ text: accumulatedText, thinking: liveThinking });
           }
           break;
         }
@@ -581,15 +631,45 @@
       throw err;
     } finally {
       unlistenChunk();
+      unlistenThinking();
       if (signal) signal.removeEventListener("abort", onAbort);
     }
   }
 
   window.claude = window.claude || {};
   window.claude.use = async () => localSample;
+  async function notifyDone(title, body) {
+    const t = String(title || "Code Agent");
+    const b = String(body || "I have finished the work.");
+    if (window.__TAURI__?.core?.invoke) {
+      try {
+        await invoke("notify_done", { title: t, body: b });
+        return;
+      } catch {
+        // Fall through silently
+      }
+    }
+    if (typeof Notification !== "undefined") {
+      try {
+        if (Notification.permission === "granted") {
+          new Notification(t, { body: b });
+        } else if (Notification.permission !== "denied") {
+          const perm = await Notification.requestPermission();
+          if (perm === "granted") new Notification(t, { body: b });
+        }
+      } catch {
+        // Ignore notification errors
+      }
+    }
+  }
+
+  window.ollama = window.ollama || {};
+  window.ollama.notify = notifyDone;
+
   window.codeAgent = {
     setup: startSetup,
     stop: stopChat,
+    notify: notifyDone,
     shouldThink,
     localSample,
   };

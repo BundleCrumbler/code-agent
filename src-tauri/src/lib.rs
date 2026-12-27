@@ -8,7 +8,11 @@ use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
+use tauri_plugin_notification::NotificationExt;
+use tauri_plugin_updater::{Update, UpdaterExt};
 use tokio::sync::Notify;
+
+const PLACEHOLDER_PUBKEY: &str = "REPLACE_WITH_TAURI_PUBLIC_KEY";
 
 #[derive(Clone)]
 struct CancelHandle {
@@ -44,6 +48,8 @@ impl CancelHandle {
 struct AppState {
     engine: Arc<Engine>,
     active_cancel: Mutex<Option<CancelHandle>>,
+    pending_update: Mutex<Option<(Update, Vec<u8>)>>,
+    installing_update: AtomicBool,
 }
 
 impl AppState {
@@ -51,6 +57,8 @@ impl AppState {
         Self {
             engine: Arc::new(Engine::new()),
             active_cancel: Mutex::new(None),
+            pending_update: Mutex::new(None),
+            installing_update: AtomicBool::new(false),
         }
     }
 
@@ -80,6 +88,22 @@ impl AppState {
             }
         }
     }
+
+    fn install_pending_update_once(&self) {
+        if self
+            .installing_update
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return;
+        }
+        let pending = self.pending_update.lock().ok().and_then(|mut g| g.take());
+        if let Some((update, bytes)) = pending {
+            if let Err(e) = update.install(bytes) {
+                eprintln!("[updater] Failed to install pending update on exit: {e}");
+            }
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -99,6 +123,16 @@ async fn setup(app: AppHandle, state: State<'_, AppState>) -> Result<SetupInfo, 
 async fn stop(state: State<'_, AppState>) -> Result<(), String> {
     state.stop_active();
     Ok(())
+}
+
+#[tauri::command]
+fn notify_done(app: AppHandle, title: String, body: String) {
+    let _ = app
+        .notification()
+        .builder()
+        .title(title)
+        .body(body)
+        .show();
 }
 
 #[tauri::command]
@@ -194,6 +228,7 @@ async fn chat(
 
         line_buf.push_str(&String::from_utf8_lossy(&chunk));
 
+        // Emit every completed NDJSON token immediately with zero batching/debouncing
         while let Some(newline_pos) = line_buf.find('\n') {
             let line = line_buf[..newline_pos].trim().to_string();
             line_buf.drain(..=newline_pos);
@@ -217,13 +252,14 @@ async fn chat(
                     if let Some(t) = msg.get("thinking").and_then(|v| v.as_str()) {
                         if !t.is_empty() {
                             thinking.push_str(t);
+                            let _ = app.emit("thinking_chunk", json!({ "content": t }));
                         }
                     }
 
                     if let Some(c) = msg.get("content").and_then(|v| v.as_str()) {
                         if !c.is_empty() {
                             content.push_str(c);
-                            let _ = app.emit("chat-chunk", json!({ "content": c }));
+                            let _ = app.emit("chunk", json!({ "content": c }));
                         }
                     }
 
@@ -231,6 +267,32 @@ async fn chat(
                         for call in calls {
                             tool_calls.push(call.clone());
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    // Flush any trailing line without a terminating newline
+    let tail = line_buf.trim();
+    if !tail.is_empty() {
+        if let Ok(parsed) = serde_json::from_str::<Value>(tail) {
+            if let Some(msg) = parsed.get("message") {
+                if let Some(t) = msg.get("thinking").and_then(|v| v.as_str()) {
+                    if !t.is_empty() {
+                        thinking.push_str(t);
+                        let _ = app.emit("thinking_chunk", json!({ "content": t }));
+                    }
+                }
+                if let Some(c) = msg.get("content").and_then(|v| v.as_str()) {
+                    if !c.is_empty() {
+                        content.push_str(c);
+                        let _ = app.emit("chunk", json!({ "content": c }));
+                    }
+                }
+                if let Some(calls) = msg.get("tool_calls").and_then(|v| v.as_array()) {
+                    for call in calls {
+                        tool_calls.push(call.clone());
                     }
                 }
             }
@@ -247,15 +309,87 @@ async fn chat(
     })
 }
 
+fn has_configured_updater_pubkey(app: &AppHandle) -> bool {
+    let raw = app
+        .config()
+        .plugins
+        .0
+        .get("updater")
+        .and_then(|u| u.get("pubkey"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    !raw.is_empty() && raw != PLACEHOLDER_PUBKEY
+}
+
+async fn check_and_download_update(app: AppHandle) {
+    if !has_configured_updater_pubkey(&app) {
+        eprintln!("[updater] Skipping update check: pubkey placeholder is not configured yet.");
+        return;
+    }
+
+    let updater = match app.updater() {
+        Ok(u) => u,
+        Err(e) => {
+            eprintln!("[updater] Could not initialize updater: {e}");
+            return;
+        }
+    };
+
+    match updater.check().await {
+        Ok(Some(update)) => {
+            let _ = app.emit(
+                "update_status",
+                "Update available — downloading in background…",
+            );
+            match update.download(|_, _| {}, || {}).await {
+                Ok(bytes) => {
+                    if let Some(state) = app.try_state::<AppState>() {
+                        if let Ok(mut guard) = state.pending_update.lock() {
+                            *guard = Some((update, bytes));
+                        }
+                    }
+                    let _ = app.emit(
+                        "update_status",
+                        "Update downloaded — it will install when you close the app.",
+                    );
+                }
+                Err(e) => {
+                    eprintln!("[updater] Background download failed: {e}");
+                }
+            }
+        }
+        Ok(None) => {}
+        Err(e) => {
+            eprintln!("[updater] Update check failed: {e}");
+        }
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_notification::init())
         .manage(AppState::new())
+        .setup(|app| {
+            #[cfg(not(debug_assertions))]
+            {
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(check_and_download_update(handle));
+            }
+            #[cfg(debug_assertions)]
+            {
+                let _ = app;
+            }
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             setup,
             chat,
             stop,
+            notify_done,
             tools::check_toolchains,
             tools::run_command,
             tools::run_file,
@@ -273,6 +407,7 @@ pub fn run() {
             if let Some(state) = app_handle.try_state::<AppState>() {
                 state.stop_active();
                 state.engine.shutdown();
+                state.install_pending_update_once();
             }
         }
     });

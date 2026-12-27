@@ -40,6 +40,18 @@ form{padding:8px 16px 12px}
 .box{display:flex;gap:8px;align-items:flex-end;background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:8px}
 #input{flex:1;border:0;resize:none;max-height:180px;outline:0}
 #send{background:var(--accent);border-color:var(--accent);color:#1f1e1d;font-weight:500}
+#attach{flex:none;width:34px;height:34px;padding:0;display:inline-flex;align-items:center;justify-content:center;border-radius:50%;background:var(--side);border:1px solid var(--line);color:var(--ink);font-size:20px;line-height:1}
+#attach:hover{border-color:var(--accent);color:var(--accent)}
+#attach-bar{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px}
+#attach-bar[hidden]{display:none}
+.attach-chip{display:inline-flex;align-items:center;gap:6px;padding:3px 8px 3px 10px;border-radius:999px;background:var(--panel);border:1px solid var(--line);font-size:12px;color:var(--ink);max-width:100%}
+.attach-chip span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:180px}
+.attach-chip small{color:var(--muted);font-size:11px;flex:none}
+.attach-chip button{border:0;background:none;color:var(--muted);padding:0 2px;font-size:14px;line-height:1;border-radius:4px}
+.attach-chip button:hover{color:var(--ink)}
+.box.dragover{border-color:var(--accent);border-style:dashed;background:#353330}
+#done-toast{position:fixed;right:14px;bottom:56px;z-index:99997;padding:8px 13px;border-radius:10px;background:var(--panel);border:1px solid var(--accent);color:var(--ink);font:500 13px/1.3 Figtree,system-ui,sans-serif;box-shadow:0 6px 18px rgba(0,0,0,.4);opacity:0;transform:translateY(6px);transition:opacity .18s,transform .18s;pointer-events:none}
+#done-toast.show{opacity:1;transform:translateY(0)}
 @media(max-width:700px){#menu{display:block}aside{position:fixed;z-index:5;top:env(safe-area-inset-top,0px);bottom:env(safe-area-inset-bottom,0px);left:0;display:none}aside.open{display:flex}}
 header{flex-wrap:wrap}
 #work{width:42%;min-width:0;display:flex;flex-direction:column;border-left:1px solid var(--line);background:var(--side);padding:10px;gap:8px}
@@ -50,6 +62,7 @@ header{flex-wrap:wrap}
 .pane{flex:1;min-height:0;display:none;flex-direction:column;gap:6px}.pane.on{display:flex}
 .tab.on{border-color:var(--accent)}
 details{color:var(--muted);font-size:13px;margin-bottom:6px}
+.think-live{font-style:italic;font-size:12px;line-height:1.45;color:var(--muted);opacity:.85;white-space:pre-wrap;max-height:180px;overflow-y:auto;margin-top:4px;padding:6px 8px;border-left:2px solid var(--line);background:var(--side);border-radius:0 6px 6px 0}
 #close,#show{display:none}
 @media(max-width:1000px){#show,#close{display:block}#work{position:fixed;inset:env(safe-area-inset-top,0px) 0 env(safe-area-inset-bottom,0px);width:auto;z-index:6;display:none}#work.open{display:flex}}
 .bar{flex-wrap:wrap;align-items:center}#frame{align-self:center}
@@ -76,6 +89,7 @@ body.nofiles #work,body.nofiles #show{display:none}
   <label>Text size <select id="size"><option value="14px">Small</option><option value="16px" selected>Normal</option><option value="19px">Large</option></select></label>
   <label>Accent <input type="color" id="accent" value="#c08a70"></label>
   <label>Plan only <input type="checkbox" id="plan"></label>
+  <label>Notify when done <input type="checkbox" id="notify" checked></label>
   <textarea id="custom" rows="3" placeholder="Custom instructions" aria-label="Custom instructions"></textarea></details>
 </aside>
 <main>
@@ -85,10 +99,15 @@ body.nofiles #work,body.nofiles #show{display:none}
     <details class="menu"><summary>⋯</summary><div><button id="pin">Pin</button><button id="export">Copy chat</button><button id="dup">Duplicate</button><button id="del">Delete</button><button id="openwork">Open workspace</button></div></details><button id="show">Workspace</button>
   </header>
   <div id="log"></div>
-  <form id="form" class="col"><div class="box">
-    <textarea id="input" rows="1" placeholder="Describe what to build" aria-label="Message"></textarea>
-    <button id="send">Send</button>
-  </div></form>
+  <form id="form" class="col">
+    <div id="attach-bar" hidden></div>
+    <input type="file" id="attach-pick" multiple accept=".js,.mjs,.cjs,.ts,.tsx,.jsx,.py,.rs,.c,.cpp,.cc,.h,.hpp,.java,.cs,.go,.html,.htm,.css,.json,.md,.txt,.yml,.yaml,.toml,.xml,.sql,.sh,.ps1,.csv,.cfg,.ini" hidden>
+    <div class="box" id="composer-box">
+      <button type="button" id="attach" title="Attach files" aria-label="Attach files">+</button>
+      <textarea id="input" rows="1" placeholder="Describe what to build" aria-label="Message"></textarea>
+      <button id="send">Send</button>
+    </div>
+  </form>
 </main>
 <section id="work">
   <div class="bar"><button class="tab on" data-p="view">Preview</button><button class="tab" data-p="edit">Code</button><button class="tab" data-p="term">Terminal</button><button id="expand">Expand</button><button id="close">Close</button></div>
@@ -104,6 +123,7 @@ const $ = id => document.getElementById(id);
 const KEY = "chatbot-v2";
 let data = { chats: [], current: null, prefs: {} };
 let controller = null, sample = null;
+let pendingAttachments = [];
 
 try {
   data = JSON.parse(localStorage.getItem(KEY)) || data;
@@ -229,6 +249,7 @@ function open(id){
   if (controller) return;
   data.current = id;
   window.__ACTIVE_CHAT_ID__ = id;
+  clearAttachments();
   $("side").classList.remove("open");
   $("input").value = chat().draft || "";
   save(); render(); grow(); showFiles(); preview();
@@ -298,13 +319,35 @@ async function generate(){
   controller = new AbortController();
   $("send").textContent = "Stop";
   render();
-  const body = $("log").querySelector(".msg:last-child .body");
+  const lastMsgEl = $("log").querySelector(".msg:last-child");
+  const body = lastMsgEl.querySelector(".body");
+  const detailEl = lastMsgEl.querySelector("details");
+  let thinkEl = null, collapsedAfterThink = false;
   let answer = "", problem = "";
   try {
     const result = await sample(recent, { signal: controller.signal, modelTier: "complex", ...($("plan").checked ? {} : { tools: tools(reply) }),
-      onText: ({ text }) => {
+      onText: ({ text, thinking }) => {
         const log = $("log"), near = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
-        answer = text; format(body, text);
+        if (thinking && detailEl) {
+          if (!thinkEl) {
+            thinkEl = make("div", { className: "think-live" }, detailEl);
+          }
+          thinkEl.textContent = thinking;
+          thinkEl.scrollTop = thinkEl.scrollHeight;
+          detailEl.hidden = false;
+          if (!text) {
+            detailEl.open = true;
+            detailEl.firstChild.textContent = "Thinking…";
+          } else if (!collapsedAfterThink) {
+            collapsedAfterThink = true;
+            detailEl.open = false;
+            detailEl.firstChild.textContent = reply.steps.length ? `Working, step ${reply.steps.length}` : "Thought process";
+          }
+        }
+        if (text) {
+          answer = text;
+          format(body, text);
+        }
         if (near) log.scrollTop = log.scrollHeight;
       } });
     answer = result.text;
@@ -315,6 +358,7 @@ async function generate(){
       : "Local model error: " + err.message;
   }
   if (!answer && reply.steps.length) answer = "Stopped before a final reply. The file changes are saved.";
+  const wasAborted = !!controller?.signal?.aborted;
   reply.secs = Math.round((Date.now() - reply.t) / 1000);
   if (answer) reply.content = answer;
   else { c.msgs.pop(); if (old) c.msgs.push(old); }
@@ -323,15 +367,115 @@ async function generate(){
   save(); render();
   if (Object.keys(files()).length) preview();
   if (problem) make("p", { className: "note", textContent: problem }, $("log"));
+  if (!wasAborted && !problem && answer && $("notify")?.checked) {
+    const suffix = reply.secs ? ` (${reply.secs}s)` : "";
+    const msg = "I have finished the work." + suffix;
+    if (!document.hasFocus() || document.hidden) {
+      window.ollama?.notify?.("Code Agent", msg);
+    } else if (reply.secs >= 3) {
+      showDoneToast(`Finished the work${suffix}`);
+    }
+  }
 }
 
 function grow(){ const i = $("input"); i.style.height = "auto"; i.style.height = i.scrollHeight + "px"; }
-$("form").onsubmit = e => {
+const MAX_ATTACH_BYTES = 500000;
+function fmtSize(n){ return n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(1)} MB`; }
+function renderAttachments(){
+  const bar = $("attach-bar");
+  if (!bar) return;
+  bar.textContent = "";
+  bar.hidden = !pendingAttachments.length;
+  pendingAttachments.forEach((item, idx) => {
+    const chip = make("div", { className: "attach-chip" }, bar);
+    make("span", { textContent: item.name, title: item.name }, chip);
+    make("small", { textContent: fmtSize(item.size) }, chip);
+    button("×", () => { pendingAttachments.splice(idx, 1); renderAttachments(); }, chip);
+  });
+}
+function clearAttachments(){
+  pendingAttachments = [];
+  renderAttachments();
+}
+async function stageFiles(fileList){
+  for (const f of fileList) {
+    if (f.size > MAX_ATTACH_BYTES) {
+      term(`Skipped ${f.name} (${fmtSize(f.size)} exceeds ${fmtSize(MAX_ATTACH_BYTES)} limit).`);
+      continue;
+    }
+    try {
+      const content = await f.text();
+      const name = clean(f.name);
+      const existing = pendingAttachments.findIndex(a => a.name === name);
+      if (existing >= 0) pendingAttachments.splice(existing, 1);
+      pendingAttachments.push({ name, content, size: f.size });
+    } catch {
+      term(`Could not read ${f.name} as text.`);
+    }
+  }
+  renderAttachments();
+}
+$("attach").onclick = () => $("attach-pick").click();
+$("attach-pick").onchange = async () => {
+  await stageFiles($("attach-pick").files);
+  $("attach-pick").value = "";
+};
+const composerForm = $("form"), composerBox = $("composer-box");
+let dragDepth = 0;
+composerForm.addEventListener("dragenter", e => {
+  if (!e.dataTransfer?.types?.includes("Files")) return;
+  e.preventDefault();
+  dragDepth++;
+  composerBox.classList.add("dragover");
+});
+composerForm.addEventListener("dragover", e => {
+  if (!e.dataTransfer?.types?.includes("Files")) return;
+  e.preventDefault();
+});
+composerForm.addEventListener("dragleave", () => {
+  dragDepth = Math.max(0, dragDepth - 1);
+  if (!dragDepth) composerBox.classList.remove("dragover");
+});
+composerForm.addEventListener("drop", async e => {
+  e.preventDefault();
+  dragDepth = 0;
+  composerBox.classList.remove("dragover");
+  if (e.dataTransfer?.files?.length) await stageFiles(e.dataTransfer.files);
+});
+
+$("form").onsubmit = async e => {
   e.preventDefault();
   if (controller) return controller.abort();
-  const text = $("input").value.trim(), c = chat();
-  if (!text || !sample) return;
-  if (!c.msgs.length && c.title === "New chat") c.title = text.slice(0, 40);
+  const typed = $("input").value.trim(), c = chat();
+  const attached = [...pendingAttachments];
+  if ((!typed && !attached.length) || !sample) return;
+  let attachNote = "";
+  if (attached.length) {
+    const savedLabels = [];
+    for (const item of attached) {
+      write(item.name, item.content);
+      let where = "project";
+      if (window.__TAURI__?.core?.invoke) {
+        try {
+          await window.__TAURI__.core.invoke("fs_write", { path: item.name, content: item.content });
+          where = "project + workspace";
+        } catch (err) {
+          term(`Workspace write failed for ${item.name}: ${err}`);
+        }
+      }
+      savedLabels.push(`${item.name} (${fmtSize(item.size)}, ${where})`);
+    }
+    attachNote = `[Attached files: ${savedLabels.join(", ")}]`;
+    clearAttachments();
+  }
+  const text = typed
+    ? (attachNote ? `${attachNote}
+
+${typed}` : typed)
+    : `${attachNote}
+
+Please review the attached file${attached.length === 1 ? "" : "s"}.`;
+  if (!c.msgs.length && c.title === "New chat") c.title = (typed || attached[0]?.name || "New chat").slice(0, 40);
   c.msgs.push({ role: "user", content: text, t: Date.now() });
   c.draft = ""; $("input").value = ""; grow();
   generate();
@@ -359,7 +503,18 @@ $("del").onclick = () => {
 };
 ["tone", "length", "size", "custom"].forEach(id => {
   if (data.prefs[id] != null) $(id).value = data.prefs[id];
-  $(id).onchange = () => { data.prefs[id] = $(id).value; document.documentElement.style.setProperty("--size", $("size").value); save(); };
+  $(id).onchange = () => { data.prefs[id] = $(id).value; document.documentElement.style.setProperty("--size", $("size").value);
+if (typeof data.prefs.notify === "boolean") $("notify").checked = data.prefs.notify;
+$("notify").onchange = () => { data.prefs.notify = $("notify").checked; save(); };
+let doneToastTimer = null;
+function showDoneToast(msg){
+  let el = $("done-toast");
+  if (!el) el = make("div", { id: "done-toast" }, document.body);
+  el.textContent = msg;
+  el.classList.add("show");
+  clearTimeout(doneToastTimer);
+  doneToastTimer = setTimeout(() => el.classList.remove("show"), 3500);
+} save(); };
 });
 document.documentElement.style.setProperty("--size", $("size").value);
 

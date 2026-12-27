@@ -25,11 +25,20 @@
   "bundle": {
     "active": true,
     "targets": ["nsis"],
+    "createUpdaterArtifacts": true,
     "icon": ["icons/icon.ico"],
     "windows": {
       "nsis": {
         "installMode": "currentUser"
       }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDU4NTkzRDY1ODFCREVBNUQKUldSZDZyMkJaVDFaV0hvQ2xRZFVFZkJmclROSHY2cmRzZXNvbFVyQjZnVU51cVBhZC8xUm1xTU8K",
+      "endpoints": [
+        "https://github.com/BundleCrumbler/code-agent/releases/latest/download/latest.json"
+      ]
     }
   }
 }

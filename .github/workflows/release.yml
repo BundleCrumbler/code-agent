@@ -39,6 +39,20 @@ jobs:
             python -c "from PIL import Image, ImageDraw; img = Image.new('RGBA', (256, 256), (38, 38, 36, 255)); ImageDraw.Draw(img).rounded_rectangle([32, 32, 224, 224], radius=48, fill=(192, 138, 112, 255)); img.save('src-tauri/icons/icon.ico', format='ICO', sizes=[(16,16),(32,32),(48,48),(64,64),(128,128),(256,256)])"
           fi
 
+      - name: Prepare updater signing flags
+        id: signing
+        shell: pwsh
+        env:
+          HAS_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+        run: |
+          if ($env:HAS_KEY -eq 'true') {
+            echo "extra_args=" >> $env:GITHUB_OUTPUT
+            echo "Signing key detected: updater artifacts enabled."
+          } else {
+            echo 'extra_args=--config {"bundle":{"createUpdaterArtifacts":false}}' >> $env:GITHUB_OUTPUT
+            echo "No TAURI_SIGNING_PRIVATE_KEY secret yet: building unsigned NSIS installer."
+          }
+
       - name: Create and push release tag
         shell: pwsh
         run: |
@@ -54,10 +68,12 @@ jobs:
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           tagName: v1.1.${{ github.run_number }}
           releaseName: Code Agent v1.1.${{ github.run_number }}
           releaseBody: "Automated Windows NSIS installer build for Code Agent."
           releaseDraft: false
           prerelease: false
-          args: --bundles nsis
+          args: --bundles nsis ${{ steps.signing.outputs.extra_args }}
