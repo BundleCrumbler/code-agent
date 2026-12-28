@@ -443,6 +443,8 @@ pub fn run() {
             tools::fs_read,
             tools::fs_edit,
             tools::fs_write,
+            tools::fs_write_binary,
+            tools::generate_image,
             tools::fs_delete,
             tools::fs_search,
         ])

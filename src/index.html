@@ -97,6 +97,7 @@ body.nofiles #work,body.nofiles #show{display:none}
   <label>Model <select id="model-sel"><option value="qwen3:4b">Fast (qwen3:4b)</option><option value="qwen3.5:9b" selected>Balanced (qwen3.5:9b)</option><option value="qwen3:14b">Strong (qwen3:14b)</option><option value="__custom__">Custom…</option></select></label>
   <input id="model-custom" placeholder="e.g. qwen2.5-coder:7b" aria-label="Custom model" hidden>
   <small id="ram-hint"></small>
+  <label>Image API URL <input id="img-api-url" placeholder="http://127.0.0.1:7860" aria-label="Local Stable Diffusion API URL"></label>
   <textarea id="custom" rows="3" placeholder="Custom instructions" aria-label="Custom instructions"></textarea></details>
 </aside>
 <main>
@@ -172,6 +173,7 @@ function format(el, text){
 
 const files = () => chat().files ||= {};
 window.__CODE_AGENT_FILES__ = () => files();
+window.__CODE_AGENT_SAVE_FILE__ = (p, content) => { const k = clean(p); files()[k] = String(content); save(); };
 const clean = p => String(p).replace(/^\.?\//, "");
 const read = p => { p = clean(p); if (!Object.hasOwn(files(), p)) throw new Error("No file named " + p); return files()[p]; };
 const term = t => { $("out").append(t + "\n"); $("out").scrollTop = $("out").scrollHeight; };
@@ -671,6 +673,22 @@ function applyModelPref(){
   window.__SELECTED_MODEL__ = saved;
 }
 applyModelPref();
+function applyImageApiPref(){
+  const saved = data.prefs.imageApiUrl || "";
+  if ($("img-api-url")) $("img-api-url").value = saved;
+  window.__IMAGE_API_URL__ = saved;
+}
+applyImageApiPref();
+if ($("img-api-url")) {
+  const onImgApi = () => {
+    const v = $("img-api-url").value.trim();
+    data.prefs.imageApiUrl = v;
+    window.__IMAGE_API_URL__ = v;
+    save();
+  };
+  $("img-api-url").addEventListener("input", onImgApi);
+  $("img-api-url").addEventListener("change", onImgApi);
+}
 $("model-sel").onchange = () => {
   const v = $("model-sel").value;
   if (v === "__custom__") {

@@ -914,3 +914,140 @@ pub async fn fs_search(
 
     Ok(hits)
 }
+
+fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
+    let stripped = match input.find(";base64,") {
+        Some(idx) => &input[idx + 8..],
+        None => input,
+    };
+
+    fn val(b: u8) -> Option<u8> {
+        match b {
+            b'A'..=b'Z' => Some(b - b'A'),
+            b'a'..=b'z' => Some(b - b'a' + 26),
+            b'0'..=b'9' => Some(b - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+
+    let mut out = Vec::with_capacity(stripped.len() * 3 / 4);
+    let mut buf: u32 = 0;
+    let mut bits: u32 = 0;
+    for &b in stripped.as_bytes() {
+        if b.is_ascii_whitespace() || b == b'=' {
+            continue;
+        }
+        let v = val(b).ok_or_else(|| format!("Invalid base64 character: {}", b as char))?;
+        buf = (buf << 6) | (v as u32);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buf >> bits) & 0xff) as u8);
+        }
+    }
+    Ok(out)
+}
+
+#[tauri::command]
+pub async fn fs_write_binary(
+    app: AppHandle,
+    ws_state: State<'_, WorkspaceState>,
+    path: String,
+    base64_data: String,
+) -> Result<String, String> {
+    let bytes = decode_base64(&base64_data)?;
+    if bytes.is_empty() {
+        return Err("Decoded binary data is empty.".to_string());
+    }
+    let root = workspace_root(&app, &ws_state)?;
+    let target = resolve_safe_path(&root, &path)?;
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Could not create parent directory: {e}"))?;
+    }
+    fs::write(&target, &bytes).map_err(|e| format!("Could not write binary file: {e}"))?;
+    Ok(format!("Saved {path} ({} bytes)", bytes.len()))
+}
+
+#[tauri::command]
+pub async fn generate_image(
+    app: AppHandle,
+    ws_state: State<'_, WorkspaceState>,
+    api_url: String,
+    prompt: String,
+    path: String,
+    width: Option<u32>,
+    height: Option<u32>,
+    negative_prompt: Option<String>,
+) -> Result<String, String> {
+    let base = api_url.trim().trim_end_matches('/');
+    if base.is_empty() {
+        return Ok(
+            "Local Image API URL is not configured in Settings. Use generate_svg or generate_pixel_art instead (or ask the user to set an Automatic1111/Forge URL like http://127.0.0.1:7860 in Settings)."
+                .to_string(),
+        );
+    }
+    if !base.starts_with("http://") && !base.starts_with("https://") {
+        return Err("Image API URL must start with http:// or https://".to_string());
+    }
+    let endpoint = format!("{base}/sdapi/v1/txt2img");
+    let w = width.unwrap_or(512).clamp(64, 2048);
+    let h = height.unwrap_or(512).clamp(64, 2048);
+    let payload = serde_json::json!({
+        "prompt": prompt,
+        "negative_prompt": negative_prompt.unwrap_or_default(),
+        "width": w,
+        "height": h,
+        "steps": 20,
+    });
+
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(120))
+        .build()
+        .map_err(|e| format!("Could not create HTTP client: {e}"))?;
+
+    let resp = client
+        .post(&endpoint)
+        .json(&payload)
+        .send()
+        .await
+        .map_err(|e| {
+            format!(
+                "Could not reach Image API at {endpoint}: {e}. Try generate_svg or generate_pixel_art instead."
+            )
+        })?;
+
+    if !resp.status().is_success() {
+        let code = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        return Err(format!("Image API returned HTTP {code}: {body}"));
+    }
+
+    let json: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("Invalid JSON from Image API: {e}"))?;
+
+    let b64 = json
+        .get("images")
+        .and_then(|v| v.as_array())
+        .and_then(|arr| arr.first())
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "Image API response did not include images[0].".to_string())?;
+
+    let bytes = decode_base64(b64)?;
+    if bytes.is_empty() {
+        return Err("Image API returned empty image bytes.".to_string());
+    }
+
+    let root = workspace_root(&app, &ws_state)?;
+    let target = resolve_safe_path(&root, &path)?;
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Could not create parent directory: {e}"))?;
+    }
+    fs::write(&target, &bytes).map_err(|e| format!("Could not save generated image: {e}"))?;
+    Ok(format!("Saved generated image to {path} ({} bytes)", bytes.len()))
+}
