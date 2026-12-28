@@ -94,7 +94,7 @@ body.nofiles #work,body.nofiles #show{display:none}
   <label>Plan only <input type="checkbox" id="plan"></label>
   <label>Notify when done <input type="checkbox" id="notify" checked></label>
   <label>Trust AI (skip prompts) <input type="checkbox" id="trust"></label>
-  <label>Model <select id="model-sel"><option value="qwen3:4b">Fast (qwen3:4b)</option><option value="qwen3.5:9b" selected>Balanced (qwen3.5:9b)</option><option value="qwen3:14b">Strong (qwen3:14b)</option><option value="__custom__">Custom…</option></select></label>
+  <label>Model <select id="model-sel"><option value="qwen3:4b">Fast · 8 GB (qwen3:4b)</option><option value="qwen2.5-coder:7b">Coder Fast · 8–12 GB (qwen2.5-coder:7b)</option><option value="mimo-v2.6:9b" selected>Recommended · 12–16 GB (mimo-v2.6:9b)</option><option value="qwen3.5:9b">Balanced · 12–16 GB (qwen3.5:9b)</option><option value="qwen2.5-coder:14b">Coder Strong · 16+ GB (qwen2.5-coder:14b)</option><option value="qwen3:14b">Strong · 16+ GB (qwen3:14b)</option><option value="qwen3.8:27b">Heavy · 24 GB (qwen3.8:27b)</option><option value="qwen3.6:35b-coding">Max Coding · 32+ GB (qwen3.6:35b-coding)</option><option value="__custom__">Custom…</option></select></label>
   <input id="model-custom" placeholder="e.g. qwen2.5-coder:7b" aria-label="Custom model" hidden>
   <small id="ram-hint"></small>
   <label>Image API URL <input id="img-api-url" placeholder="http://127.0.0.1:7860" aria-label="Local Stable Diffusion API URL"></label>
@@ -660,8 +660,8 @@ $("trust").onchange = () => setTrustAi($("trust").checked);
 $("trust-btn").onclick = () => setTrustAi(!window.__TRUST_AI__);
 
 function applyModelPref(){
-  const saved = data.prefs.model || "qwen3.5:9b";
-  const presets = ["qwen3:4b", "qwen3.5:9b", "qwen3:14b"];
+  const saved = data.prefs.model || "mimo-v2.6:9b";
+  const presets = ["qwen3:4b", "qwen2.5-coder:7b", "mimo-v2.6:9b", "qwen3.5:9b", "qwen2.5-coder:14b", "qwen3:14b", "qwen3.8:27b", "qwen3.6:35b-coding"];
   if (presets.includes(saved)) {
     $("model-sel").value = saved;
     $("model-custom").hidden = true;
@@ -752,7 +752,8 @@ if (window.__TAURI__?.core?.invoke) {
   window.__TAURI__.core.invoke("get_project_folder").then(showActiveFolder).catch(() => {});
   window.__TAURI__.core.invoke("get_system_info").then(info => {
     if (info?.ram_gb > 0 && $("ram-hint")) {
-      $("ram-hint").textContent = `Detected RAM: ${info.ram_gb} GB`;
+      const tier = info.ram_gb >= 32 ? "qwen3.6:35b-coding" : info.ram_gb >= 24 ? "qwen3.8:27b" : info.ram_gb >= 12 ? "mimo-v2.6:9b" : "qwen2.5-coder:7b";
+      $("ram-hint").textContent = `Detected RAM: ${info.ram_gb} GB — recommended: ${tier}`;
     }
   }).catch(() => {});
 }

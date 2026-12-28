@@ -18,7 +18,7 @@ const OLLAMA_ZIP_URL: &str =
     "https://github.com/ollama/ollama/releases/download/v0.40.21/ollama-windows-amd64.zip";
 const OLLAMA_ZIP_SHA256: &str =
     "fa72024c5efea1161a595d09838e045f2a100feb8ab0c01f4d5b3c9d92c64130";
-const DEFAULT_MODEL: &str = "qwen3.5:9b";
+const DEFAULT_MODEL: &str = "mimo-v2.6:9b";
 const CONFIRM_TEXT: &str = "First-time setup downloads the AI engine and model, about 8.3 GB. Keep at least 15 GB of disk space free.";
 
 #[cfg(target_os = "windows")]

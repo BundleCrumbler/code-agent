@@ -525,24 +525,120 @@
     return { dataUrl: canvas.toDataURL("image/png"), width: canvas.width, height: canvas.height };
   }
 
+  const ASSET_TOOL_NAMES = new Set([
+    "generate_svg",
+    "generate_pixel_art",
+    "generate_3d_obj",
+    "generate_image",
+  ]);
+
+  const ASSET_INTENT_RE =
+    /\b(assets?|images?|img|svgs?|sprites?|pixels?|pixel[- ]?art|3d|objs?|mesh(?:es)?|textures?|icons?|logos?|art|tilesets?|models?|illustrations?)\b/i;
+
+  function needsAssetTools(userText) {
+    const text = stripHostPrefix(userText);
+    if (!text) return false;
+    return ASSET_INTENT_RE.test(text);
+  }
+
+  function normalizeParsedCall(obj, validToolNames) {
+    if (!obj || typeof obj !== "object") return null;
+    const fnObj = obj.function && typeof obj.function === "object" ? obj.function : obj;
+    const name = typeof fnObj.name === "string" ? fnObj.name.trim() : "";
+    if (!name || (validToolNames && !validToolNames.has(name))) return null;
+    let args = fnObj.arguments ?? fnObj.parameters ?? fnObj.args ?? {};
+    if (typeof args === "string") {
+      try {
+        args = JSON.parse(args);
+      } catch {
+        args = {};
+      }
+    }
+    if (!args || typeof args !== "object" || Array.isArray(args)) args = {};
+    return { function: { name, arguments: args } };
+  }
+
+  function parseTextToolCalls(content, validToolNames) {
+    const raw = String(content || "");
+    if (!raw.trim()) return [];
+    const results = [];
+
+    const pushFromParsed = (parsed) => {
+      if (Array.isArray(parsed)) {
+        for (const item of parsed) {
+          const c = normalizeParsedCall(item, validToolNames);
+          if (c) results.push(c);
+        }
+      } else {
+        const c = normalizeParsedCall(parsed, validToolNames);
+        if (c) results.push(c);
+      }
+    };
+
+    // 1. <tool_call>{...}</tool_call> tags
+    const tagRe = /<tool_call>\s*([\s\S]*?)\s*<\/tool_call>/gi;
+    let m;
+    while ((m = tagRe.exec(raw)) !== null) {
+      try {
+        pushFromParsed(JSON.parse(m[1]));
+      } catch {
+        // Ignore malformed tag JSON
+      }
+    }
+    if (results.length > 0) return results;
+
+    // 2. Fenced ```json / ```tool_call blocks
+    const fenceRe = /```(?:json|tool_call)?\s*([\s\S]*?)```/gi;
+    while ((m = fenceRe.exec(raw)) !== null) {
+      const body = m[1].trim();
+      if (!body.startsWith("{") && !body.startsWith("[")) continue;
+      try {
+        pushFromParsed(JSON.parse(body));
+      } catch {
+        // Ignore non-tool JSON blocks
+      }
+    }
+    if (results.length > 0) return results;
+
+    // 3. Bare JSON object or array covering the entire message
+    const trimmed = raw.trim();
+    if (
+      (trimmed.startsWith("{") && trimmed.endsWith("}")) ||
+      (trimmed.startsWith("[") && trimmed.endsWith("]"))
+    ) {
+      try {
+        pushFromParsed(JSON.parse(trimmed));
+      } catch {
+        // Not valid JSON
+      }
+    }
+    return results;
+  }
+
+  function stripToolCallMarkup(content) {
+    return String(content || "")
+      .replace(/<tool_call>[\s\S]*?<\/tool_call>/gi, "")
+      .trim();
+  }
+
   // --- Native multi-language workspace tools (wired to src-tauri/src/tools.rs) ---
-  function buildNativeTools() {
+  function buildNativeTools(includeAssets = false) {
     if (!window.__TAURI__?.core?.invoke) return [];
     const str = { type: "string" };
     const num = { type: "number" };
 
-    return [
+    const allTools = [
       {
         name: "check_toolchains",
         description:
-          "Check which compilers and runtimes are installed on PATH (python, python3, node, rustc, cargo, gcc, g++, javac, java, dotnet, go, git) and return their versions.",
+          "Check installed compilers/runtimes on PATH.",
         inputSchema: { type: "object", properties: {}, required: [] },
         execute: async () => invoke("check_toolchains"),
       },
       {
         name: "run_command",
         description:
-          "Run a shell command inside the safe local project workspace directory with a timeout (default 30s). Returns exit_code, timed_out, and combined output.",
+          "Run a shell command in the workspace (default 30s timeout).",
         inputSchema: {
           type: "object",
           properties: {
@@ -567,7 +663,7 @@
       {
         name: "run_file",
         description:
-          "Detect language by extension (.py, .js, .mjs, .rs, .c, .cpp, .cc, .java, .cs, .go, .ps1, .sh), optionally write content first, compile if needed, run with a timeout inside the workspace, and return stdout/stderr/compiler errors.",
+          "Compile (if needed) and run a workspace file (.py/.js/.rs/.c/.cpp/.java/.cs/.go/.ps1/.sh).",
         inputSchema: {
           type: "object",
           properties: {
@@ -595,7 +691,7 @@
       {
         name: "workspace_list",
         description:
-          "List files on disk inside the local multi-language project workspace directory.",
+          "List files in the disk workspace.",
         inputSchema: {
           type: "object",
           properties: { subdir: str },
@@ -606,7 +702,7 @@
       },
       {
         name: "workspace_read",
-        description: "Read a UTF-8 file from the local disk workspace.",
+        description: "Read a file from the disk workspace.",
         inputSchema: {
           type: "object",
           properties: { path: str },
@@ -617,7 +713,7 @@
       {
         name: "workspace_write",
         description:
-          "Create or overwrite a file on disk inside the local multi-language workspace (creates parent directories automatically).",
+          "Create or overwrite a file in the disk workspace.",
         inputSchema: {
           type: "object",
           properties: { path: str, content: str },
@@ -631,7 +727,7 @@
       {
         name: "workspace_edit",
         description:
-          "Surgically replace an exact unique snippet inside a disk workspace file (fails clearly if old_text is missing or ambiguous).",
+          "Replace a unique text snippet inside a disk workspace file.",
         inputSchema: {
           type: "object",
           properties: { path: str, old_text: str, new_text: str },
@@ -649,7 +745,7 @@
       {
         name: "workspace_delete",
         description:
-          "Delete a file or subdirectory inside the local disk workspace.",
+          "Delete a file or folder in the disk workspace.",
         inputSchema: {
           type: "object",
           properties: { path: str },
@@ -669,7 +765,7 @@
       {
         name: "workspace_search",
         description:
-          "Case-insensitive substring search across text files in the local disk workspace.",
+          "Search text across files in the disk workspace.",
         inputSchema: {
           type: "object",
           properties: { query: str, max_results: num },
@@ -807,7 +903,14 @@
           }),
       },
     ];
+    return includeAssets
+      ? allTools
+      : allTools.filter((t) => !ASSET_TOOL_NAMES.has(t.name));
   }
+
+  const MULTILANG_CORE_NOTE = [
+    "Tools: use workspace_write / workspace_edit / workspace_read / workspace_list / workspace_delete / workspace_search / run_file / run_command / check_toolchains for disk projects; use write_file / edit_file / read_file / list_files / check_preview / run_js for HTML/CSS/JS live preview.",
+  ].join("\n");
 
   const MULTILANG_SYSTEM_NOTE = [
     "Multi-language native workspace & asset tools are available in addition to the browser-preview tools:",
@@ -901,7 +1004,7 @@
       : merged;
   }
 
-  function applyRollingMemory(messages, fileTreeText, convoKey, hasNativeTools) {
+  function applyRollingMemory(messages, fileTreeText, convoKey, hasNativeTools, includeAssets = false) {
     const systemMsgs = [];
     const nonSystem = [];
 
@@ -930,7 +1033,7 @@
       .join("\n\n");
 
     const extras = [];
-    if (hasNativeTools) extras.push(MULTILANG_SYSTEM_NOTE);
+    if (hasNativeTools) extras.push(includeAssets ? MULTILANG_SYSTEM_NOTE : MULTILANG_CORE_NOTE);
     if (fileTreeText) extras.push(fileTreeText);
     if (summary) extras.push(`Rolling conversation summary:\n${summary}`);
 
@@ -987,13 +1090,19 @@
     const { signal = null, tools = [], onText = null, onThinking = null, options = {} } = opts;
     currentTurnBackups = new Map();
 
-    // Combine host browser-sandbox tools + native multi-language tools (when not in Plan Only mode)
+    let messages = normalizeMessages(inputMessages);
+    const initialUserMsg = [...messages].reverse().find((m) => m.role === "user");
+    const initialUserText =
+      typeof initialUserMsg?.content === "string" ? initialUserMsg.content : "";
+    const includeAssets = needsAssetTools(initialUserText);
+
+    // Combine host browser-sandbox tools + lean native tools (add asset tools only when asked)
     const toolArray = Array.isArray(tools) ? [...tools] : [];
     const hasTools = toolArray.length > 0;
     let hasNativeTools = false;
     if (hasTools && window.__TAURI__?.core?.invoke) {
       const existingNames = new Set(toolArray.map((t) => t?.name));
-      for (const nt of buildNativeTools()) {
+      for (const nt of buildNativeTools(includeAssets)) {
         if (!existingNames.has(nt.name)) {
           toolArray.push(nt);
           existingNames.add(nt.name);
@@ -1014,8 +1123,8 @@
       try {
         const diskFiles = await invoke("fs_list", { subdir: null });
         if (Array.isArray(diskFiles) && diskFiles.length > 0) {
-          const shown = diskFiles.slice(0, 80).map((f) => `- ${f}`);
-          if (diskFiles.length > 80) shown.push(`- ... (${diskFiles.length - 80} more files)`);
+          const shown = diskFiles.slice(0, 40).map((f) => `- ${f}`);
+          if (diskFiles.length > 40) shown.push(`- ... (${diskFiles.length - 40} more files)`);
           const diskSection = `Disk workspace files:\n${shown.join("\n")}`;
           fileTreeText = [fileTreeText, diskSection].filter(Boolean).join("\n\n");
         }
@@ -1023,7 +1132,6 @@
         // Ignore if workspace is empty or inaccessible
       }
     }
-    let messages = normalizeMessages(inputMessages);
 
     let accumulatedText = "";
     let liveThinking = "";
@@ -1065,9 +1173,7 @@
     try {
       let lastReply = { role: "assistant", content: "", thinking: "", tool_calls: [] };
       let nudged = false;
-      const initialUserMsg = [...messages].reverse().find((m) => m.role === "user");
-      const initialUserText =
-        typeof initialUserMsg?.content === "string" ? initialUserMsg.content : "";
+      const validToolNames = new Set(Object.keys(toolMap));
 
       for (let step = 0; step < MAX_TOOL_STEPS; step++) {
         if (signal?.aborted) {
@@ -1089,7 +1195,8 @@
           messages,
           fileTreeText,
           convoKey,
-          hasNativeTools
+          hasNativeTools,
+          includeAssets
         );
 
         if (step > 0 && accumulatedText && !accumulatedText.endsWith("\n")) {
@@ -1114,7 +1221,21 @@
         }
         messages.push(assistantEntry);
 
-        const calls = lastReply.tool_calls || [];
+        let calls = Array.isArray(lastReply.tool_calls) ? lastReply.tool_calls : [];
+        if (calls.length === 0 && hasTools && lastReply.content) {
+          const parsedCalls = parseTextToolCalls(lastReply.content, validToolNames);
+          if (parsedCalls.length > 0) {
+            calls = parsedCalls;
+            assistantEntry.tool_calls = parsedCalls;
+            const cleaned = stripToolCallMarkup(lastReply.content);
+            if (!cleaned) {
+              accumulatedText = "";
+              if (typeof onText === "function") {
+                onText({ text: "", thinking: liveThinking, reset: true });
+              }
+            }
+          }
+        }
         if (calls.length === 0) {
           if (
             !nudged &&
@@ -1131,7 +1252,7 @@
             messages.push({
               role: "user",
               content:
-                "Do not explain or summarize what I can do. Use your tools RIGHT NOW to actually create/edit the files and run or check them.",
+                "You did not call any tool. Call workspace_write or workspace_edit right now to create or update the actual files. Do not explain first.",
             });
             continue;
           }
@@ -1244,6 +1365,8 @@
     notify: notifyDone,
     undoDiskEdits,
     shouldThink,
+    needsAssetTools,
+    parseTextToolCalls,
     localSample,
   };
 

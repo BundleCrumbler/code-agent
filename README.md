@@ -1,6 +1,6 @@
 # Code Agent (Tauri v2 · Multi-Language)
 
-Local AI coding agent desktop app powered by Tauri v2 and Ollama (`qwen3.5:9b` by default). Supports both in-browser HTML/CSS/JS live preview and native on-disk compiling/running for **Python, Java, Rust, C, C++, C#, Go, Node.js, PowerShell, and Shell**.
+Local AI coding agent desktop app powered by Tauri v2 and Ollama (`mimo-v2.6:9b` by default). Supports both in-browser HTML/CSS/JS live preview and native on-disk compiling/running for **Python, Java, Rust, C, C++, C#, Go, Node.js, PowerShell, and Shell**.
 
 ## Built-in AI tools
 
