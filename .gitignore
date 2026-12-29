@@ -1,14 +1,4 @@
-# Dependencies
-node_modules/
-
-# Build outputs
-dist/
-src-tauri/target/
-
-# Tauri generated schemas
-src-tauri/gen/schemas/
-
-# OS / Editor noise
+/target
+*.log
 .DS_Store
 Thumbs.db
-*.log

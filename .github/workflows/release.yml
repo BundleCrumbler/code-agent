@@ -1,9 +1,8 @@
-name: Release
+name: Release Native Rust
 
 on:
   push:
-    branches:
-      - main
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -12,68 +11,42 @@ permissions:
 jobs:
   build-windows:
     runs-on: windows-latest
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-
-      - name: Install npm dependencies
-        run: npm install
-
-      - name: Install Rust toolchain
+      - name: Install stable Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Ensure Windows app icon exists
-        shell: bash
-        run: |
-          if [ ! -f src-tauri/icons/icon.ico ]; then
-            mkdir -p src-tauri/icons
-            python -m pip install --quiet pillow
-            python -c "from PIL import Image, ImageDraw; img = Image.new('RGBA', (256, 256), (38, 38, 36, 255)); ImageDraw.Draw(img).rounded_rectangle([32, 32, 224, 224], radius=48, fill=(192, 138, 112, 255)); img.save('src-tauri/icons/icon.ico', format='ICO', sizes=[(16,16),(32,32),(48,48),(64,64),(128,128),(256,256)])"
-          fi
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
 
-      - name: Prepare updater signing flags
-        id: signing
+      - name: Run unit tests
+        run: cargo test --verbose
+
+      - name: Build release binary
+        run: cargo build --release --locked || cargo build --release
+
+      - name: Prepare release asset
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item target/release/code-agent.exe dist/code-agent.exe -Force
+          Copy-Item target/release/code-agent.exe dist/CodeAgent-Native.exe -Force
+
+      - name: Create GitHub Release and upload binary
         shell: pwsh
         env:
-          HAS_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          if ($env:HAS_KEY -eq 'true') {
-            echo "extra_args=" >> $env:GITHUB_OUTPUT
-            echo "Signing key detected: updater artifacts enabled."
-          } else {
-            echo 'extra_args=--config {"bundle":{"createUpdaterArtifacts":false}}' >> $env:GITHUB_OUTPUT
-            echo "No TAURI_SIGNING_PRIVATE_KEY secret yet: building unsigned NSIS installer."
-          }
-
-      - name: Create and push release tag
-        shell: pwsh
-        run: |
-          $tag = "v1.1.${{ github.run_number }}"
+          $tag = "v1.2.${{ github.run_number }}"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           if (-not (git tag -l $tag)) {
             git tag $tag
             git push origin $tag
           }
-
-      - name: Build and publish Tauri Windows NSIS release
-        uses: tauri-apps/tauri-action@v0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        with:
-          tagName: v1.1.${{ github.run_number }}
-          releaseName: Code Agent v1.1.${{ github.run_number }}
-          releaseBody: "Automated Windows NSIS installer build for Code Agent."
-          releaseDraft: false
-          prerelease: false
-          args: --bundles nsis ${{ steps.signing.outputs.extra_args }}
+          gh release create $tag dist/code-agent.exe dist/CodeAgent-Native.exe `
+            --title "Code Helper $tag" `
+            --notes "Native Rust release (no HTML/JS/WebView2)." `
+            --latest
